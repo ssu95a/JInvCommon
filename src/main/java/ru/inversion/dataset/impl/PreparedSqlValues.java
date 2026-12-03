@@ -6,11 +6,9 @@ import ru.inversion.utils.Jt2St;
 import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Resolves a PreparedSql parameter plan and converts resolved values for JDBC.
@@ -33,6 +31,7 @@ public final class PreparedSqlValues {
         int positionalIndex = 0;
 
         for( Parameter parameter : preparedSql.getParameters() ) {
+
             Object value;
 
             switch( parameter.getKind() ) {
@@ -41,21 +40,18 @@ public final class PreparedSqlValues {
                     value = parameters.getParameter(positionalIndex++);
                     break;
                 case NAMED:
-                    requireParameters(
-                            parameters, ":" + parameter.getName());
+                    requireParameters( parameters, ":" + parameter.getName());
                     value = parameters.getParameter(parameter.getName());
                     break;
                 case NUMBERED:
-                    requireParameters(
-                            parameters, "$" + parameter.getNumber());
+                    requireParameters( parameters, "$" + parameter.getNumber());
                     value = parameters.getParameter(parameter.getNumber() - 1);
                     break;
                 case LITERAL:
                     value = parameter.getValue();
                     break;
                 default:
-                    throw new IllegalStateException(
-                            "Unknown parameter kind: " + parameter.getKind());
+                    throw new IllegalStateException( "Unknown parameter kind: " + parameter.getKind());
             }
 
             values.add(value);

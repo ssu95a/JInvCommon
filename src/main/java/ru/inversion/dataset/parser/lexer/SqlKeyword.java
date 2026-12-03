@@ -3,11 +3,9 @@ package ru.inversion.dataset.parser.lexer;
 import java.util.TreeMap;
 
 /**
- * SQL words that have structural meaning for sparser.
- *
- * This is intentionally not a complete Oracle/PostgreSQL keyword catalog.
- * WORD remains the lexical token kind; SqlKeyword is the parser-level
- * classification used by the structural SQL code.
+ * Слова SQL, которые имеют структурное значение для sparser.
+ * <p>
+ * Не полный каталог ключевых слов Oracle/PostgreSQL.
  */
 public enum SqlKeyword {
     AND,

@@ -5,15 +5,13 @@ import ru.inversion.dataset.parser.jdbc.PreparedSql;
 import ru.inversion.dataset.parser.lexer.SqlKeyword;
 import ru.inversion.dataset.parser.lexer.SqlScanner;
 import ru.inversion.utils.Checks;
-import ru.inversion.utils.U;
+import ru.inversion.utils.Tags;
+import ru.inversion.utils.converter.TypeConverter;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-
-
 
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.*;
 import static ru.inversion.dataset.parser.lexer.SqlKeyword.*;
@@ -103,17 +101,19 @@ public final class SqlParameterizer {
         int typeDepth = -1;
         int orderDepth = -1;
 
-        for (int i = 0; i < tokens.size(); i++) {
+        for( int i = 0; i < tokens.size(); i++)
+        {
             SqlScanner.Token token = tokens.get(i);
             SqlScanner.Kind kind = token.kind();
 
-            if (order != null && order.reusable)
+            if( order != null && order.reusable )
             {
                 order.reusable = !mayChangeParameterization(source, token);
 
                 order.capture( token.start(), token.end(), kind == WHITESPACE, sql.length(), parameters.size());
 
-                if (!order.hasTail && token.start() >= order.end && !isTrivia(kind)) {
+                if( !order.hasTail && token.start() >= order.end && !kind.isTrivia() )
+                {
                     order.hasTail = true;
                     order.reusable &= isOrderTerminator(i);
                 }
@@ -121,18 +121,20 @@ public final class SqlParameterizer {
 
             if( kind == PARAMETERIZE_OFF )
                 parameterize = false;
+
             else if (kind == PARAMETERIZE_ON)
                 parameterize = true;
 
-            if (i == legacyClose)
+            if( i == legacyClose )
             {
                 legacyClose = -1;
                 continue;
             }
 
-            if (i == legacyConcatClose)
+            if( i == legacyConcatClose )
             {
                 legacyConcatClose = -1;
+
                 sql.append("||");
                 continue;
             }
@@ -146,7 +148,7 @@ public final class SqlParameterizer {
                             : -1;
 
                 if( oracle && close < 0 )
-                    throw new IllegalArgumentException( "Unpaired Oracle legacy ~ marker at offset " + token.start());
+                    throw new IllegalArgumentException(Tags.PRODUCT_LABEL + "Unpaired Oracle legacy ~ marker at offset " + token.start());
 
                 if( close >= 0 )
                 {
@@ -155,7 +157,7 @@ public final class SqlParameterizer {
                 }
             }
 
-            if (!oracle && legacyConcatClose < 0 && symbol(token, "~||"))
+            if (!oracle && legacyConcatClose < 0 && symbol(token, "~||") )
             {
                 int close = nextSymbol(i + 1, "||~");
 
@@ -167,7 +169,7 @@ public final class SqlParameterizer {
                 }
             }
 
-            if (symbol(token, ")"))
+            if( symbol(token, ")") )
             {
                 if( depth == 0 )
                     throw new IllegalArgumentException( "Unbalanced SQL parentheses at offset " + token.start());
@@ -191,15 +193,12 @@ public final class SqlParameterizer {
             {
                 int previous = previousSignificant(i - 1);
 
-                if (unsupportedPrecisionCall(previous)) {
-                    throw new IllegalArgumentException(
-                            "Unsupported SQL precision syntax at offset "
-                                    + token.start());
-                }
+                if( unsupportedPrecisionCall(previous) )
+                    throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Unsupported SQL precision syntax at offset " + token.start());
 
                 depth++;
 
-                if (typeDepth < 0 && isTypeArgumentsStart(previous))
+                if (typeDepth < 0 && isTypeArgumentsStart(previous) )
                     typeDepth = depth;
             }
 
@@ -300,17 +299,14 @@ public final class SqlParameterizer {
         }
     }
 
+    /** */
     private static int parseNumberedPosition(String text) {
+
         try {
-            int number = Integer.parseInt(text.substring(1));
-
-            if (number < 1)
-                throw new NumberFormatException("non-positive");
-
-            return number;
+            return Checks.Numeric.positive( Integer.parseInt(text.substring(1)), "number" );
         }
         catch (NumberFormatException ex) {
-            throw new IllegalArgumentException( "Invalid numbered parameter: " + text, ex);
+            throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Invalid numbered parameter: " + text, ex);
         }
     }
 
@@ -367,31 +363,21 @@ public final class SqlParameterizer {
         return false;
     }
 
-    /**
-     */
+    /** */
     private boolean unsupportedPrecisionCall(int name)
     {
-        return in(
-                keywordAt(name),
-                CURRENT_TIME,
-                CURRENT_TIMESTAMP,
-                LOCALTIME,
-                LOCALTIMESTAMP
-        );
+        return in( keywordAt(name), CURRENT_TIME, CURRENT_TIMESTAMP, LOCALTIME, LOCALTIMESTAMP );
     }
 
+    /** */
     private boolean isIdentifier(SqlScanner.Token token) {
         return token.kind() == WORD || token.kind() == QUOTED_IDENTIFIER;
     }
 
     /** */
-    private static Object literalValue
-    (
-        SqlScanner.Kind kind,
-        String text
-    )
+    private static Object literalValue( SqlScanner.Kind kind, String text )
     {
-        if (kind == STRING)
+        if( kind == STRING )
             return text.substring(1, text.length() - 1).replace("''", "'");
 
         try {
@@ -399,43 +385,46 @@ public final class SqlParameterizer {
                     || text.indexOf('e') >= 0
                     || text.indexOf('E') >= 0
                     ? new BigDecimal(text)
-                    : new BigInteger(text);
+                    : TypeConverter.convert( text, Number.class );
         }
         catch (NumberFormatException ex) {
-            throw new IllegalArgumentException(
-                    "Invalid numeric literal: " + text, ex);
+            throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Invalid numeric literal: " + text, ex);
         }
     }
 
-    private int nextSignificant(int from) {
+    /** */
+    private int nextSignificant(int from)
+    {
         int i = from;
 
-        while (i < tokens.size()
-                && isTrivia(tokens.get(i).kind()))
-            i++;
+        while( i < tokens.size() && tokens.get(i).kind().isTrivia() )
+               i++;
 
         return i;
     }
 
+    /** */
     private int previousSignificant(int from) {
         int i = from;
 
-        while (i >= 0
-                && isTrivia(tokens.get(i).kind()))
-            i--;
+        while( i >= 0 && tokens.get(i).kind().isTrivia() )
+               i--;
 
         return i;
     }
 
+    /** */
     private SqlKeyword keyword(SqlScanner.Token token) {
         return token == null ? null : token.keyword(source);
     }
 
+    /** */
     private SqlKeyword keywordAt(int i)
     {
         return i >= 0 && i < tokens.size() ? keyword(tokens.get(i)) : null;
     }
 
+    /** */
     private boolean keywordAt(int i, SqlKeyword expected) {
         return i >= 0
                 && i < tokens.size()
@@ -443,13 +432,7 @@ public final class SqlParameterizer {
     }
 
     /** */
-    private static boolean isTrivia( SqlScanner.Kind kind)
-    {
-        return U.in( kind,  WHITESPACE, COMMENT, HINT, PARAMETERIZE_OFF,  PARAMETERIZE_ON );
-    }
-
-    /** */
-    private int nextTilde(int from)
+    private int nextTilde( int from )
     {
         for( int i = from; i < tokens.size(); i++ )
         {
@@ -479,6 +462,7 @@ public final class SqlParameterizer {
         return -1;
     }
 
+    /** */
     private boolean tilde(SqlScanner.Token token) {
         return symbol(token, "~");
     }

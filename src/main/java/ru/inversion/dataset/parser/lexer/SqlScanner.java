@@ -1,6 +1,7 @@
 package ru.inversion.dataset.parser.lexer;
 
 import ru.inversion.utils.Checks;
+import ru.inversion.utils.U;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,7 +32,12 @@ public abstract class SqlScanner {
         NUMBERED_PARAMETER,
         OPERATOR,
         SYMBOL,
-        TYPED_LITERAL
+        TYPED_LITERAL;
+
+        public boolean isTrivia()
+        {
+            return U.in( this,  WHITESPACE, COMMENT, HINT, PARAMETERIZE_OFF,  PARAMETERIZE_ON );
+        }
     }
 
     public static final class Token {

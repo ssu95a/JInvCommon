@@ -208,32 +208,27 @@ public class StructMetaData {
     public JsonObject toJson(Struct struct) {
 
         try {
+
             Objects.requireNonNull(struct, "'struct' is null");
 
             final JsonObjectBuilder job = Json.createObjectBuilder();
 
             final Object[] attributes = struct.getAttributes();
 
-            if (attributes == null) {
-                throw new IllegalStateException(
-                        Tags.PRODUCT_LABEL
-                                + "Struct attributes is null for '"
-                                + getSQLTypeName()
-                                + "'"
-                );
-            }
+            if( attributes == null )
+                throw new IllegalStateException( Tags.PRODUCT_LABEL + "Struct attributes is null for '" + getSQLTypeName() + "'" );
 
             final int nSize = Math.min(metaData.getColumnCount(), attributes.length);
 
-            for (int i = 0; i < nSize; i++) {
+            for( int i = 0; i < nSize; i++ )
+            {
                 Object value = attributes[i];
                 String attr = metaData.getColumnName(i + 1);
 
-                if (value == null) {
+                if( value == null)
                     job.addNull(attr);
-                } else {
-                    job.add(attr, TypeConverter.convert(value, String.class));
-                }
+                else
+                    job.add(attr, TypeConverter.convert( value, String.class) );
             }
 
             // Если attributes короче metadata, недостающие поля явно устанавливаем в null.
@@ -245,13 +240,7 @@ public class StructMetaData {
             return job.build();
         }
         catch (Throwable th) {
-            throw new RuntimeException(
-                    Tags.PRODUCT_LABEL
-                            + "Error on make json from struct '"
-                            + getSQLTypeName()
-                            + "' object",
-                    th
-            );
+            throw new RuntimeException( Tags.PRODUCT_LABEL + "Error on make json from struct '" + getSQLTypeName() + "' object", th );
         }
     }
 

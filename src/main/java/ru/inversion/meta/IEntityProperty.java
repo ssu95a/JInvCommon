@@ -15,7 +15,7 @@ public interface IEntityProperty<P,R> extends IDumpable {
 
     /** */
     boolean isId( );
-    
+
     /** */
     String getName( );
 
@@ -34,45 +34,45 @@ public interface IEntityProperty<P,R> extends IDumpable {
 
     /** */
     Class getType( );
-    
+
     /** */
     ContentTypeEnum getContent( );
-    
+
     /** */
     IEntityColumn<P,R> getColumnInfo( );
-    
+
     /** */
     boolean isTransient( );
-    
+
     /** */
     void invokeSetter( P pojo, Object param );
-    
+
     /** */
     R invokeGetter( P pojo );
-    
+
     /** */
     boolean isRequired( );
-    
+
     /** */
     int getLength( );
-    
+
     /** */
     IEntityProperty<P,?> getProxyFor( );
-    
+
     /** */
     String getOrderBy( );
 
     /** */
     String makeOrderBy( SqlDialect dialect );
 
-    /** 
+    /**
      * Возвращает аннотацию класса {@code annotationClass} если она объявлена около getter'а.
      */
     <T extends Annotation> T getAnnotation( Class<T> annotationClass );
 
     /** */
     boolean isReadOnly( );
-    
+
     /** */
     default RegisterEnum getCaseSensitiveSearchMode() { return RegisterEnum.UNKNOWN_CASE; }
 

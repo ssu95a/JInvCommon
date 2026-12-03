@@ -1,7 +1,5 @@
 package ru.inversion.dataset.parser.jdbc;
 
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.Objects;
 
 /**
@@ -107,7 +105,7 @@ public final class Parameter {
     public static Parameter literal(Object value, int sourceId) {
         Objects.requireNonNull(value, "value");
         Class<?> type = value.getClass();
-        if (type != String.class && type != BigInteger.class && type != BigDecimal.class) {
+        if (type != String.class && type != Integer.class ) {
             throw new IllegalArgumentException("Unsupported literal type: " + type.getName());
         }
         return new Parameter(Kind.LITERAL, null, 0, value, sourceId);

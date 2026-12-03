@@ -17,7 +17,7 @@ import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.*;
 public class CallDescriptor {
 
     private static final SqlScanner CALL_SCANNER = OracleSqlScanner.forCall();
-    private static final SqlScanner PG_SCANNER = PostgresSqlScanner.forPlPgSql();
+    private static final SqlScanner PG_SCANNER   = PostgresSqlScanner.forPlPgSql();
 
     private final List<SqlScanner.Token> tokenList;
 
@@ -101,7 +101,8 @@ public class CallDescriptor {
         {
             SqlScanner.Kind kind = tokenList.get(index).kind();
 
-            if( kind != WHITESPACE && kind != COMMENT && kind != HINT && kind != PARAMETERIZE_OFF && kind != PARAMETERIZE_ON )
+            //if( kind != WHITESPACE && kind != COMMENT && kind != HINT && kind != PARAMETERIZE_OFF && kind != PARAMETERIZE_ON )
+            if( !kind.isTrivia() )
                 break;
 
             index++;
@@ -156,11 +157,12 @@ public class CallDescriptor {
         if( S.isNullOrEmpty(name) )
             throw new IllegalArgumentException( "'name' is null" );
 
-        for (SqlScanner.Token token : tokenList)
+        for( SqlScanner.Token token : tokenList )
         {
-            if (token.kind() != NAMED_PARAMETER)
+            if( token.kind() != NAMED_PARAMETER)
                 continue;
-            int start = namedParameterStart(sourceSql, token);
+
+            int start = namedParameterStart( sourceSql, token );
 
             if( token.end() - start == name.length() && sourceSql.regionMatches(true, start, name, 0, name.length()) )
                 return true;
@@ -174,9 +176,12 @@ public class CallDescriptor {
     }
 
     private static int namedParameterStart(String source, SqlScanner.Token token) {
+
         int start = token.start() + 1;
-        while (start < token.end() && Character.isWhitespace(source.charAt(start)))
-            start++;
+
+        while( start < token.end() && Character.isWhitespace(source.charAt(start)) )
+               start++;
+
         return start;
     }
     /** */
