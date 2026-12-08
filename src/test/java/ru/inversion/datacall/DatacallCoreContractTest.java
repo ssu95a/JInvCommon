@@ -1,8 +1,10 @@
 package ru.inversion.datacall;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import ru.inversion.datacall.impl.SQLExprXMLLoader;
 import ru.inversion.db.dialect.SqlDialectFactory;
+import ru.inversion.login.Logon;
 import ru.inversion.parser.statement.LangEnum;
 import ru.inversion.parser.statement.PrepareModeEnum;
 import ru.inversion.utils.MemoryURL;
@@ -22,6 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatacallCoreContractTest {
+
+    @BeforeAll
+    static void beforeAll() {
+         Logon.login(new String[]{"--ru.inversion.userid=FU1VMSU1PRkYvcXFxQGpkYmM6cG9zdGdyZXNxbDovL3BncHJvL3BnZGV2"});
+     }
 
     @Test
     void statementWithoutParametersHasNoOutParameters() {
