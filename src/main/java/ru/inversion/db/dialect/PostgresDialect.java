@@ -455,11 +455,11 @@ final class PostgresDialect extends BaseDialect {
     // -- ARRAY zone --
 
     private static final String PG_SQL_ARRAY_TYPE =
-            "SELECT typname AS base_name,\n" +
-                    "       CASE typname\n" +
+            "SELECT t.typname AS base_name, n.nspname AS base_schema,\n" +
+                    "       CASE t.typname\n" +
                     "           WHEN 'text' THEN 2005\n" +
                     "           WHEN 'bytea' THEN 2004\n" +
-                    "           ELSE CASE typcategory\n" +
+                    "           ELSE CASE t.typcategory\n" +
                     "               WHEN 'A' THEN 2003\n" +
                     "               WHEN 'C' THEN 2002\n" +
                     "               WHEN 'N' THEN 2\n" +
@@ -467,8 +467,10 @@ final class PostgresDialect extends BaseDialect {
                     "               WHEN 'D' THEN 93\n" +
                     "           END\n" +
                     "       END AS base_type\n" +
-                    " FROM pg_type\n" +
-                    "WHERE typname = ? AND typnamespace = to_regnamespace(?)";
+                    "  FROM pg_type a\n" +
+                    "  JOIN pg_type t ON t.oid = a.typelem\n" +
+                    "  JOIN pg_namespace n ON n.oid = t.typnamespace\n" +
+                    " WHERE a.oid = to_regtype(?) AND a.typcategory = 'A'";
 
     @Override
     public ArrayMetaData getArrayMetaData(TaskContext tc, String sqlTypeName) {
@@ -477,27 +479,17 @@ final class PostgresDialect extends BaseDialect {
             Objects.requireNonNull(tc, "'tc' is null");
             Objects.requireNonNull(sqlTypeName, "'sqlTypeName' is null");
 
-            String ns;
-            String tp;
-
-            int index = sqlTypeName.indexOf('.');
-
-            if (index == -1) {
-                ns = "pg_catalog";
-                tp = sqlTypeName;
-            } else {
-                ns = sqlTypeName.substring(0, index);
-                tp = sqlTypeName.substring(index + 1);
+            int separator = sqlTypeName.indexOf('.');
+            boolean qualified = separator >= 0;
+            String lookupType = sqlTypeName;
+            if (!sqlTypeName.endsWith("[]")) {
+                String schema = qualified ? sqlTypeName.substring(0, separator) : "pg_catalog";
+                String name = sqlTypeName.substring(separator + 1);
+                lookupType = quote(schema) + "." + quote(name);
             }
 
-            if( tp.isEmpty() || tp.charAt(0) != '_')
-                throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Не корректный тип названия массива '" + sqlTypeName + "'. Имена типов массивов должны начинаться с символа _");
-
-            tp = tp.substring(1);
-
             try(PreparedStatement ps = tc.getConnection().prepareStatement(PG_SQL_ARRAY_TYPE)) {
-                ps.setString(1, tp);
-                ps.setString(2, ns);
+                ps.setString(1, lookupType);
 
                 try (ResultSet rs = ps.executeQuery())
                 {
@@ -505,9 +497,12 @@ final class PostgresDialect extends BaseDialect {
                         throw new EntityNotFoundException( Tags.PRODUCT_LABEL + "Не найден массив с типом '" + sqlTypeName + "' в словаре БД." );
 
                     String baseName = rs.getString(1);
-                    int baseType = rs.getInt(2);
+                    String baseSchema = rs.getString(2);
+                    int baseType = rs.getInt(3);
 
-                    return new ArrayMetaData( sqlTypeName, index == -1 ? baseName : ns + "." + baseName, baseType );
+                    return new ArrayMetaData(sqlTypeName,
+                            qualified || !"pg_catalog".equals(baseSchema) ? baseSchema + "." + baseName : baseName,
+                            baseType);
                 }
             }
 

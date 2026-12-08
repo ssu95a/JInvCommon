@@ -7,17 +7,12 @@ import ru.inversion.utils.Checks;
 import ru.inversion.utils.Jt2St;
 import ru.inversion.utils.ParametersValues;
 import ru.inversion.utils.Tags;
-import ru.inversion.utils.converter.TypeConverter;
 import ru.inversion.utils.lstn.IListenerManEvent;
 import ru.inversion.utils.lstn.ListenerManFactory;
 
 import javax.json.JsonArray;
-import javax.json.JsonNumber;
 import javax.json.JsonObjectBuilder;
 import javax.json.JsonReader;
-import javax.json.JsonString;
-import javax.json.JsonValue;
-import javax.json.spi.JsonProvider;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -43,6 +38,7 @@ import static javax.persistence.ParameterMode.IN;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.NAMED_PARAMETER;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.QUOTED_IDENTIFIER;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.WORD;
+import static ru.inversion.datacall.PGAnonymousSqlValues.JSON;
 
 /**
  * Выполняет анонимный блок PL/pgSQL через DO с передачей параметров через pg_variables.
@@ -53,10 +49,12 @@ import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.WORD;
  * Тег {@code $jinv_do$} зарезервирован во всём исходном тексте,
  * включая строки и комментарии. При создании вызова проверяются токены
  * идентификаторов и вхождение тега в исходный текст.
+ * <p>
+ * Для STRUCT указывается имя составного типа, для ARRAY — например
+ * {@code int4[]}, {@code _int4} или {@code schema.record_type[]}.
+ * JSON_STRUCT и JSON_ARRAY передаются в пользовательский блок как varchar.
  */
 public class PGAnonymousSqlCall implements IDataCall {
-
-    private static final JsonProvider JSON = JsonProvider.provider();
 
     private static final String PGV_SLOT = "'jinv_anonymous_call', 'payload'";
     private static final String PGV_SET = "pgv_set(" + PGV_SLOT + ", ";
@@ -303,6 +301,10 @@ public class PGAnonymousSqlCall implements IDataCall {
     private static String pgType( ParameterMetadata<?> parameter, Object value )
     {
         Integer declared = parameter.getSQLType();
+        if (PGAnonymousSqlValues.isNativeStructured(declared))
+            return PGAnonymousSqlValues.nativeType(parameter);
+        if (PGAnonymousSqlValues.isJsonDocument(declared))
+            return "varchar";
 
         Class<?> javaType = value == null ? parameter.getParameterType() : value.getClass();
 
@@ -377,10 +379,6 @@ public class PGAnonymousSqlCall implements IDataCall {
                 return "text";
             case Types.OTHER:
                 return "uuid";
-            case -1024:
-                throw unsupportedType(parameter, "JSON_STRUCT");
-            case -1025:
-                throw unsupportedType(parameter, "JSON_ARRAY");
             case -1026:
                 throw unsupportedType(parameter, "IN_LIST");
             default:
@@ -440,34 +438,6 @@ public class PGAnonymousSqlCall implements IDataCall {
 
         if( hideValues )
             sql.append("--lhv:1\n");
-    }
-
-    /** */
-    private static Object fromJson( JsonValue value, Class<?> javaType )
-    {
-        switch( value.getValueType() )
-        {
-            case NULL:
-                return null;
-            case STRING:
-                String text = ((JsonString)value).getString();
-                return javaType == null ? text : TypeConverter.convert(text, javaType);
-            case NUMBER:
-                JsonNumber number = (JsonNumber)value;
-                if( javaType != null )
-                    return TypeConverter.convert(number.bigDecimalValue(), javaType);
-                if( number.isIntegral() && number.bigIntegerValue().bitLength() <= 63 )
-                    return number.longValueExact();
-
-                return number.bigDecimalValue();
-
-            case TRUE:
-            case FALSE:
-                boolean flag = value == JsonValue.TRUE;
-                return javaType == null ? flag : TypeConverter.convert(flag, javaType);
-            default:
-                throw new CallException(Tags.PRODUCT_LABEL + "Expected a scalar PostgreSQL result: " + value.getValueType());
-        }
     }
 
     /** */
@@ -549,7 +519,7 @@ public class PGAnonymousSqlCall implements IDataCall {
     }
 
     /** */
-    private void applyOutputs( String result, Parameter[] bound )
+    private void applyOutputs( String result, Parameter[] bound ) throws SQLException
     {
         if( outputCount == 0)
             return;
@@ -574,7 +544,7 @@ public class PGAnonymousSqlCall implements IDataCall {
         for (Parameter parameter : bound)
         {
             if( parameter.metadata.isOut() ) {
-                converted[index] = fromJson(json.get(index), parameter.metadata.getParameterType());
+                converted[index] = PGAnonymousSqlValues.output(tc, parameter.metadata, json.get(index));
                 index++;
             }
         }
@@ -643,7 +613,9 @@ public class PGAnonymousSqlCall implements IDataCall {
                 Parameter parameter = bound[i];
                 boolean isInput = parameter.metadata.isIn();
                 Object value = isInput ? inputValue(parameter) : null;
-                String type = pgType(parameter.metadata, value);
+                Integer declared = parameter.metadata.getSQLType();
+                boolean nativeStructured = PGAnonymousSqlValues.isNativeStructured(declared);
+                String type = nativeStructured && types[i] != null ? types[i] : pgType(parameter.metadata, value);
 
                 if( !type.equals(types[i]) )
                 {
@@ -657,13 +629,12 @@ public class PGAnonymousSqlCall implements IDataCall {
                 {
                     if( value == null )
                         input.addNull(parameter.variable);
+                    else if (nativeStructured)
+                        input.add(parameter.variable, PGAnonymousSqlValues.input(tc, parameter.metadata, value));
+                    else if (PGAnonymousSqlValues.isJsonDocument(declared))
+                        input.add(parameter.variable, PGAnonymousSqlValues.documentInput(tc, parameter.metadata, value));
                     else
-                    {
-                        if( value.getClass() == java.util.Date.class )
-                            value = new java.sql.Date(((java.util.Date)value).getTime());
-
-                        input.add(parameter.variable, value.toString());
-                    }
+                        input.add(parameter.variable, PGAnonymousSqlValues.scalarText(value, declared));
                 }
             }
 
@@ -711,8 +682,16 @@ public class PGAnonymousSqlCall implements IDataCall {
                 declarations.append('"').append(parameter.variable).append("\" ").append(type);
 
                 if( parameter.metadata.isIn() )
-                    declarations.append(" := (").append(OUTER_LABEL).append("_input ->> '")
-                                .append(parameter.variable).append("')::").append(type);
+                {
+                    if (PGAnonymousSqlValues.isNativeStructured(parameter.metadata.getSQLType()))
+                        declarations.append(" := (SELECT \"").append(parameter.variable)
+                                    .append("\" FROM jsonb_to_record(").append(OUTER_LABEL).append("_input) AS ")
+                                    .append(OUTER_LABEL).append("_record(\"").append(parameter.variable)
+                                    .append("\" ").append(type).append("))");
+                    else
+                        declarations.append(" := (").append(OUTER_LABEL).append("_input ->> '")
+                                    .append(parameter.variable).append("')::").append(type);
+                }
 
                 declarations.append(";\n");
             }

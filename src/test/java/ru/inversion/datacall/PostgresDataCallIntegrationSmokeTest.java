@@ -6,13 +6,28 @@ import ru.inversion.db.session.SessionEnvironment;
 import ru.inversion.db.session.cfg_impl.Pg_DataSourceCfgBuilder;
 import ru.inversion.parser.statement.LangEnum;
 import ru.inversion.tc.TaskContext;
+import ru.inversion.utils.Jt2St;
 
+import javax.json.Json;
+import javax.json.JsonReader;
+import javax.persistence.Entity;
+import java.io.StringReader;
 import java.lang.reflect.Field;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Struct;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
 
 import static javax.persistence.ParameterMode.IN;
 import static javax.persistence.ParameterMode.INOUT;
@@ -52,7 +67,183 @@ class PostgresDataCallIntegrationSmokeTest {
         checkCall(true, PGAnonymousSqlCall.class);
     }
 
+    @Test
+    void directStructuredValuesAndIsoDates() throws Exception {
+        withContext(true, tc -> {
+            Connection connection = tc.getConnection();
+            String type = createRecordType(connection);
+            Timestamp stamp = Timestamp.valueOf("2026-12-08 14:25:00.123456");
+            LocalDate day = LocalDate.of(2026, 12, 8);
+            OffsetDateTime offset = OffsetDateTime.parse("2026-12-08T14:25:00.123456+03:00");
+            Rec row = new Rec(5, stamp.toLocalDateTime());
+            CallStatement block = CallBuilder.NEW().lang(LangEnum.PL_pgSQL)
+                    .sql("BEGIN\n"
+                            + "  :rec := ROW((:rec).n + 1, (:rec).stamp);\n"
+                            + "  :raw := :rec;\n"
+                            + "  :records := array_append(:records, :rec);\n"
+                            + "  :doc := jsonb_set(:doc::jsonb, '{n}', to_jsonb((:rec).n))::text;\n"
+                            + "  :copied := :docs;\n"
+                            + "  :stamp := :stamp + INTERVAL '1 microsecond';\n"
+                            + "  :stamp_text := :wire::jsonb ->> 'stamp';\n"
+                            + "END;")
+                    .parameter(INOUT, "rec", Types.STRUCT, type, Rec.class, null, true)
+                    .parameter(OUT, "raw", Types.STRUCT, type, null, null, true)
+                    .parameter(INOUT, "records", Types.ARRAY, type + "[]", Rec.class, null, true)
+                    .parameter(INOUT, "numbers", Types.ARRAY, "integer[]", Integer.class, null, true)
+                    .parameter(INOUT, "doc", Jt2St.typeOf("JSON_STRUCT"), null, null, null, true)
+                    .parameter(IN, "docs", Jt2St.typeOf("JSON_ARRAY"), null, null, null, true)
+                    .parameter(OUT, "copied", Jt2St.typeOf("JSON_ARRAY"), null, Rec.class, null, true)
+                    .parameter(INOUT, "stamp", Types.TIMESTAMP, null, Timestamp.class, null, true)
+                    .parameter(INOUT, "day", Types.DATE, null, LocalDate.class, null, true)
+                    .parameter(INOUT, "tz_value", Types.TIMESTAMP_WITH_TIMEZONE, null, OffsetDateTime.class, null, true)
+                    .parameter(IN, "wire", Jt2St.typeOf("JSON_STRUCT"), null, null, null, true)
+                    .parameter(OUT, "stamp_text", Types.VARCHAR, null, null, null, true)
+                    .build();
+
+            try (IDataCall call = new PGAnonymousSqlCall(tc, block, null, "structured", false);
+                 Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery("SELECT ARRAY[ROW(7, NULL)::" + type + ", NULL]")) {
+                assertTrue(rs.next());
+                Array jdbcArray = rs.getArray(1);
+                try {
+                    call.setParameter("rec", row);
+                    call.setParameter("records", jdbcArray);
+                    call.setParameter("numbers", new int[]{3, 9});
+                    call.setParameter("doc", "{\"n\":0}");
+                    call.setParameter("docs", Arrays.asList(row, null));
+                    call.setParameter("stamp", stamp);
+                    call.setParameter("day", day);
+                    call.setParameter("tz_value", offset);
+                    call.setParameter("wire", Collections.singletonMap("stamp", new Date(stamp.getTime())));
+                    call.execute();
+
+                    assertEquals(6, ((Rec)call.getParameter("rec")).getN());
+                    Struct raw = (Struct)call.getParameter("raw");
+                    assertEquals(6L, ((Number)raw.getAttributes()[0]).longValue());
+                    assertEquals(stamp, raw.getAttributes()[1]);
+                    List<?> records = (List<?>)call.getParameter("records");
+                    assertEquals(3, records.size());
+                    assertEquals(7, ((Rec)records.get(0)).getN());
+                    assertNull(records.get(1));
+                    assertEquals(stamp.toLocalDateTime(), ((Rec)records.get(2)).getStamp());
+                    assertEquals(Arrays.asList(3, 9), call.getParameter("numbers"));
+                    try (JsonReader reader = Json.createReader(new StringReader((String)call.getParameter("doc")))) {
+                        assertEquals(6, reader.readObject().getInt("n"));
+                    }
+                    List<?> copied = (List<?>)call.getParameter("copied");
+                    assertEquals(stamp.toLocalDateTime(), ((Rec)copied.get(0)).getStamp());
+                    assertNull(copied.get(1));
+                    assertEquals(Timestamp.valueOf("2026-12-08 14:25:00.123457"), call.getParameter("stamp"));
+                    assertEquals(day, call.getParameter("day"));
+                    assertEquals(offset.toInstant(), ((OffsetDateTime)call.getParameter("tz_value")).toInstant());
+                    assertEquals("2026-12-08T14:25:00.123", call.getParameter("stamp_text"));
+                    assertEquals(2, ((Object[])jdbcArray.getArray()).length);
+
+                    call.setParameter("rec", raw);
+                    call.setParameter("records", Collections.emptyList());
+                    call.setParameter("numbers", null);
+                    call.setParameter("doc", null);
+                    call.setParameter("docs", Json.createArrayBuilder().build());
+                    call.setParameter("wire", Collections.singletonMap("stamp", stamp));
+                    call.execute();
+                    assertEquals(7, ((Rec)call.getParameter("rec")).getN());
+                    assertEquals(Collections.emptyList(), call.getParameter("copied"));
+                    assertNull(call.getParameter("numbers"));
+                    assertNull(call.getParameter("doc"));
+                    assertEquals("2026-12-08T14:25:00.123456", call.getParameter("stamp_text"));
+                } finally {
+                    jdbcArray.free();
+                }
+            }
+        });
+    }
+
+    private static String createRecordType(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TYPE pg_temp.jinv_anonymous_rec AS (n integer, stamp timestamp)");
+            try (ResultSet rs = statement.executeQuery("SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()")) {
+                assertTrue(rs.next());
+                return rs.getString(1) + ".jinv_anonymous_rec";
+            }
+        }
+    }
+
+    @Entity
+    public static class Rec {
+        private Integer n;
+        private LocalDateTime stamp;
+
+        public Rec() {}
+
+        Rec(Integer n, LocalDateTime stamp) {
+            this.n = n;
+            this.stamp = stamp;
+        }
+
+        public Integer getN() { return n; }
+        public void setN(Integer n) { this.n = n; }
+        public LocalDateTime getStamp() { return stamp; }
+        public void setStamp(LocalDateTime stamp) { this.stamp = stamp; }
+    }
+
     private static void checkCall(boolean direct, Class<? extends IDataCall> implementation) throws Exception {
+        withContext(direct, tc -> {
+            Connection connection = tc.getConnection();
+            assertFalse(connection.getAutoCommit());
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TEMP TABLE jinv_datacall_smoke (value integer) ON COMMIT PRESERVE ROWS");
+            }
+            // Коммитим только создание временной таблицы, чтобы проверять полный rollback вызовов.
+            connection.commit();
+
+            // В jf_exec начальное значение передаётся отдельным IN-параметром.
+            String initialBalanceParam = direct ? "balance" : "opening_balance";
+            CallBuilder callBuilder = CallBuilder.NEW()
+                    .sql(String.format(SQL, initialBalanceParam))
+                    .lang(LangEnum.PL_pgSQL)
+                    .parameter(IN, "amount", Types.INTEGER, null, Integer.class, null, false)
+                    .parameter(OUT, "doubled", Types.INTEGER, null, Integer.class, null, false)
+                    .parameter(direct ? INOUT : OUT, "balance", Types.INTEGER, null, Integer.class, null, false);
+            if (!direct)
+                callBuilder.parameter(IN, initialBalanceParam, Types.INTEGER, null, Integer.class, null, false);
+
+            // Разным описаниям параметров нужны разные имена в кэше SQLCallBuilder.
+            try (IDataCall call = SQLCallBuilder.NEW(tc)
+                    .name(direct ? "postgresDatacallSmokeDirect" : "postgresDatacallSmokeJfExec")
+                    .callStatement(name -> callBuilder.build())
+                    .build()) {
+                assertInstanceOf(implementation, call);
+
+                call.setParameter("amount", 7);
+                call.setParameter(initialBalanceParam, 10);
+                call.execute();
+                assertEquals(7, call.getParameter("amount"));
+                assertEquals(14, call.getParameter("doubled"));
+                assertEquals(18, call.getParameter("balance"));
+
+                // Для jf_exec переносим OUT первого вызова во вход второго явно.
+                if (!direct)
+                    call.setParameter(initialBalanceParam, call.getParameter("balance"));
+                call.setParameter("amount", null);
+                call.execute();
+                assertNull(call.getParameter("amount"));
+                assertNull(call.getParameter("doubled"));
+                assertEquals(19, call.getParameter("balance"));
+
+                assertFalse(connection.getAutoCommit());
+                assertEquals(2, rowCount(connection));
+                connection.rollback();
+                assertEquals(0, rowCount(connection));
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface ContextTest {
+        void run(TaskContext tc) throws Exception;
+    }
+
+    private static void withContext(boolean direct, ContextTest test) throws Exception {
         String url = System.getenv("JINV_TEST_PG_URL");
         boolean configureSession = url != null && !url.isEmpty();
 
@@ -79,53 +270,7 @@ class PostgresDataCallIntegrationSmokeTest {
             System.setProperty(DIRECT_PROPERTY, Boolean.toString(direct));
             try (TaskContext tc = new TaskContext()) {
                 assertTrue(tc.isPostgreSql(), "Для smoke-теста требуется тестовая PostgreSQL");
-                Connection connection = tc.getConnection();
-                assertFalse(connection.getAutoCommit());
-                try (Statement statement = connection.createStatement()) {
-                    statement.execute("CREATE TEMP TABLE jinv_datacall_smoke (value integer) ON COMMIT PRESERVE ROWS");
-                }
-                // Коммитим только создание временной таблицы, чтобы проверять полный rollback вызовов.
-                connection.commit();
-
-                // В jf_exec начальное значение передаётся отдельным IN-параметром.
-                String initialBalanceParam = direct ? "balance" : "opening_balance";
-                CallBuilder callBuilder = CallBuilder.NEW()
-                        .sql(String.format(SQL, initialBalanceParam))
-                        .lang(LangEnum.PL_pgSQL)
-                        .parameter(IN, "amount", Types.INTEGER, null, Integer.class, null, false)
-                        .parameter(OUT, "doubled", Types.INTEGER, null, Integer.class, null, false)
-                        .parameter(direct ? INOUT : OUT, "balance", Types.INTEGER, null, Integer.class, null, false);
-                if (!direct)
-                    callBuilder.parameter(IN, initialBalanceParam, Types.INTEGER, null, Integer.class, null, false);
-
-                // Разным описаниям параметров нужны разные имена в кэше SQLCallBuilder.
-                try (IDataCall call = SQLCallBuilder.NEW(tc)
-                        .name(direct ? "postgresDatacallSmokeDirect" : "postgresDatacallSmokeJfExec")
-                        .callStatement(name -> callBuilder.build())
-                        .build()) {
-                    assertInstanceOf(implementation, call);
-
-                    call.setParameter("amount", 7);
-                    call.setParameter(initialBalanceParam, 10);
-                    call.execute();
-                    assertEquals(7, call.getParameter("amount"));
-                    assertEquals(14, call.getParameter("doubled"));
-                    assertEquals(18, call.getParameter("balance"));
-
-                    // Для jf_exec переносим OUT первого вызова во вход второго явно.
-                    if (!direct)
-                        call.setParameter(initialBalanceParam, call.getParameter("balance"));
-                    call.setParameter("amount", null);
-                    call.execute();
-                    assertNull(call.getParameter("amount"));
-                    assertNull(call.getParameter("doubled"));
-                    assertEquals(19, call.getParameter("balance"));
-
-                    assertFalse(connection.getAutoCommit());
-                    assertEquals(2, rowCount(connection));
-                    connection.rollback();
-                    assertEquals(0, rowCount(connection));
-                }
+                test.run(tc);
             }
         } finally {
             if (previousMode == null)
