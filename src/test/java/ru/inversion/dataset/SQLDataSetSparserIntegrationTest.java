@@ -9,7 +9,6 @@ import ru.inversion.dataset.parser.lexer.OracleSqlScanner;
 import ru.inversion.dataset.parser.lexer.PostgresSqlScanner;
 import ru.inversion.utils.ParametersValues;
 
-import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -271,7 +270,7 @@ public class SQLDataSetSparserIntegrationTest {
                 Arrays.asList(
                         Parameter.literal("ACTIVE"),
                         Parameter.named("owner"),
-                        Parameter.literal(new BigInteger("10"))
+                        Parameter.literal(10)
                 )
         );
 

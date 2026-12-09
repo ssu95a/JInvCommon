@@ -33,6 +33,22 @@ import static org.junit.Assert.*;
 public class JDBCDataReaderPreparedSqlTest {
 
     @Test
+    public void bindsRegexpSubstrPositionAndOccurrenceAsIntegers() throws Exception {
+        RecordingJdbc jdbc = new RecordingJdbc();
+        PreparedSql sql = new SqlSelect(
+                "select regexp_substr(t.code, '[0-9]+', 17, 2) from t order by regexp_substr(t.code, '[0-9]+', 17, 2)",
+                new PostgresSqlScanner()
+        ).prepare();
+        try (JDBCDataReader<Object> reader = reader(jdbc, sql)) {
+            reader.executeQuery((IParameters)null);
+        }
+
+        assertEquals("select regexp_substr(t.code, ?, ?, ?) from t order by regexp_substr(t.code, '[0-9]+', 17, 2)",
+                jdbc.statements.get(0).sql);
+        assertEquals(Arrays.asList("[0-9]+", 17, 2), jdbc.statements.get(0).values());
+    }
+
+    @Test
     public void bindsMixedParametersInJdbcOrder() throws Exception {
         RecordingJdbc jdbc = new RecordingJdbc();
         PreparedSql sql = prepared(
@@ -43,7 +59,7 @@ public class JDBCDataReaderPreparedSqlTest {
                 Parameter.numbered(2),
                 Parameter.named("owner"),
                 Parameter.positional(),
-                Parameter.literal(new BigInteger("10")),
+                Parameter.literal(10),
                 Parameter.literal(new BigDecimal("3.75")));
 
         Params params = new Params().at(0, 123L).at(1, 456L).named("owner", 789L);
@@ -89,7 +105,7 @@ public class JDBCDataReaderPreparedSqlTest {
         PreparedSql sql = prepared(
                 "select ?, ?",
                 Parameter.named("ignored"),
-                Parameter.literal(new BigInteger("10"))
+                Parameter.literal(10)
         );
 
         reader(jdbc, sql).executeQuery(Arrays.<Object>asList(17, 10));
@@ -168,16 +184,16 @@ public class JDBCDataReaderPreparedSqlTest {
     }
 
     @Test
-    public void narrowsGeneratedIntegersWithoutNarrowingUserBigInteger() throws Exception {
+    public void bindsParsedIntegersAndPreservesUserBigInteger() throws Exception {
         RecordingJdbc jdbc = new RecordingJdbc();
         BigInteger huge = BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE);
         PreparedSql sql = prepared("select ?, ?, ?, ?",
-                Parameter.literal(new BigInteger("1")),
-                Parameter.literal(new BigInteger("2147483648")),
-                Parameter.literal(huge),
+                Parameter.literal(1),
+                Parameter.literal(2147483648L),
+                Parameter.literal(Long.MAX_VALUE),
                 Parameter.named("userValue"));
-        reader(jdbc, sql).executeQuery(new Params().named("userValue", new BigInteger("2")));
-        assertEquals(Arrays.asList(1, 2147483648L, huge, new BigInteger("2")),
+        reader(jdbc, sql).executeQuery(new Params().named("userValue", huge));
+        assertEquals(Arrays.asList(1, 2147483648L, Long.MAX_VALUE, huge),
                 jdbc.statements.get(0).values());
     }
 

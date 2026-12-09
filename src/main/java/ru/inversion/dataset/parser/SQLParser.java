@@ -11,7 +11,6 @@ import ru.inversion.dataset.parser.old.anlzr.SQLAnalyzerHelper;
 import ru.inversion.dataset.parser.select.SqlParameterizer;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -315,13 +314,11 @@ public class SQLParser implements Iterable<SQLItem> {
 
     private static SQLItem numberItem(String text) {
         try {
-            if (text.indexOf('.') >= 0
-                    || text.indexOf('e') >= 0
-                    || text.indexOf('E') >= 0) {
-                return new SQLItem(new BigDecimal(text), DECIMAL);
-            }
+            Number value = SqlNumericLiteral.parse(text);
+            if (value == null)
+                return new SQLItem(text, TEXT_EXPRESSION);
 
-            return new SQLItem(new BigInteger(text), INTEGER);
+            return new SQLItem(value, value instanceof BigDecimal ? DECIMAL : INTEGER);
         }
         catch (NumberFormatException ex) {
             throw new IllegalArgumentException("Invalid numeric literal: " + text, ex);

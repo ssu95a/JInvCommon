@@ -5,6 +5,7 @@ import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.parser.old.SQLItem;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.Function;
@@ -18,6 +19,19 @@ public class SQLParserCompatibilityTest {
     @Test
     public void facadeDoesNotUseLegacyParserAsImplementation() {
         assertEquals(Object.class, SQLParser.class.getSuperclass());
+    }
+
+    @Test
+    public void integerItemsUseIntegerAndLong() {
+        SQLParser parser = new SQLParser("select 17, 2147483648 from dual");
+        List<Object> integerValues = new ArrayList<>();
+
+        for (SQLItem item : parser) {
+            if (item.getType() == SQLItem.ItemTypeEnum.INTEGER)
+                integerValues.add(item.getValue());
+        }
+
+        assertEquals(Arrays.asList(17, 2147483648L), integerValues);
     }
 
     @Test

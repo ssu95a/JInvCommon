@@ -25,7 +25,7 @@ public class PreparedSqlValuesTest {
                 Parameter.named("flag"),
                 Parameter.named("longValue"),
                 Parameter.named("bigInteger"),
-                Parameter.literal(new BigInteger("10"))
+                Parameter.literal(10)
         );
 
         Params parameters = new Params()
@@ -40,7 +40,7 @@ public class PreparedSqlValuesTest {
                         true,
                         7L,
                         userInteger,
-                        new BigInteger("10")
+                        10
                 ),
                 PreparedSqlValues.resolve(sql, parameters)
         );
@@ -55,8 +55,8 @@ public class PreparedSqlValuesTest {
                 Parameter.named("flag"),
                 Parameter.named("longValue"),
                 Parameter.named("bigInteger"),
-                Parameter.literal(new BigInteger("10")),
-                Parameter.literal(new BigInteger("2147483648"))
+                Parameter.literal(10),
+                Parameter.literal(2147483648L)
         );
 
         Params parameters = new Params()
@@ -79,11 +79,11 @@ public class PreparedSqlValuesTest {
     }
 
     @Test
-    public void alreadyResolvedValuesUseParameterKindForLiteralNarrowing() {
+    public void alreadyResolvedValuesConvertLongAndPreserveUserBigInteger() {
         BigInteger sameNumber = new BigInteger("10");
 
         PreparedSql sql = prepared(
-                Parameter.literal(sameNumber),
+                Parameter.literal(10),
                 Parameter.named("userValue")
         );
 
@@ -91,7 +91,7 @@ public class PreparedSqlValuesTest {
                 Arrays.<Object>asList(10, sameNumber),
                 PreparedSqlValues.jdbc(
                         sql,
-                        Arrays.<Object>asList(sameNumber, sameNumber)
+                        Arrays.<Object>asList(10L, sameNumber)
                 )
         );
     }
@@ -119,11 +119,11 @@ public class PreparedSqlValuesTest {
     public void literalOnlyPlanAllowsNullRuntimeParameters() {
         PreparedSql sql = prepared(
                 Parameter.literal("A"),
-                Parameter.literal(new BigInteger("10"))
+                Parameter.literal(10)
         );
 
         assertEquals(
-                Arrays.<Object>asList("A", new BigInteger("10")),
+                Arrays.<Object>asList("A", 10),
                 PreparedSqlValues.resolve(sql, null)
         );
 

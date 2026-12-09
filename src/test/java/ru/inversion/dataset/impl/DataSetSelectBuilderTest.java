@@ -220,7 +220,7 @@ public class DataSetSelectBuilderTest {
         PreparedSql result = b.prepare();
         assertEquals(Parameter.Kind.POSITIONAL, result.getParameters().get(0).getKind());
         assertEquals(Parameter.Kind.LITERAL, result.getParameters().get(1).getKind());
-        assertEquals(Arrays.<Object>asList(100, new java.math.BigInteger("42")), b.values(new Params()));
+        assertEquals(Arrays.<Object>asList(100, 42), b.values(new Params()));
     }
 
     @Test public void conflictOnNumberedParameterIsDetected() {
@@ -505,7 +505,7 @@ public class DataSetSelectBuilderTest {
                 p.getParameters().get(0).getKind()
         );
         assertEquals(
-                new java.math.BigInteger("10"),
+                10,
                 p.getParameters().get(0).getValue()
         );
     }

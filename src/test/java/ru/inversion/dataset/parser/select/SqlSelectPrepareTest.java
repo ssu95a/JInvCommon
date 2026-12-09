@@ -8,10 +8,10 @@ import ru.inversion.dataset.parser.lexer.PostgresSqlScanner;
 import ru.inversion.dataset.parser.lexer.SqlScanner;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.*;
 
@@ -57,7 +57,7 @@ public class SqlSelectPrepareTest {
         assertEquals(2, p.getParameters().get(2).getNumber());
         assertEquals("OPEN", p.getParameters().get(3).getValue());
         assertEquals("userId", p.getParameters().get(4).getName());
-        assertEquals(new BigInteger("15"), p.getParameters().get(5).getValue());
+        assertEquals(15, p.getParameters().get(5).getValue());
     }
 
     @Test public void plainLatinCyrillicAndEmptyStringsAreParameterized() {
@@ -76,7 +76,7 @@ public class SqlSelectPrepareTest {
                 Parameter.Kind.POSITIONAL, Parameter.Kind.NAMED, Parameter.Kind.LITERAL);
         assertEquals("Y", p.getParameters().get(1).getValue());
         assertEquals("b", p.getParameters().get(3).getName());
-        assertEquals(new BigInteger("10"), p.getParameters().get(4).getValue());
+        assertEquals(10, p.getParameters().get(4).getValue());
         assertTrue(p.getSql().contains("(a=? or b=?)"));
     }
 
@@ -90,7 +90,7 @@ public class SqlSelectPrepareTest {
         assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.NAMED, Parameter.Kind.LITERAL);
         assertEquals("id", p.getParameters().get(0).getName());
         assertEquals("new", p.getParameters().get(1).getName());
-        assertEquals(new BigInteger("30"), p.getParameters().get(2).getValue());
+        assertEquals(30, p.getParameters().get(2).getValue());
     }
 
     @Test public void castParameterizesValuesButKeepsTypeModifiers() {
@@ -113,7 +113,7 @@ public class SqlSelectPrepareTest {
 
         assertEquals("YES", p.getParameters().get(2).getValue());
         assertEquals("NO", p.getParameters().get(3).getValue());
-        assertEquals(new BigInteger("9"), p.getParameters().get(4).getValue());
+        assertEquals(9, p.getParameters().get(4).getValue());
     }
     @Test public void postgresCastValuesAreBoundButLengthsRemainTypeSyntax() {
         PreparedSql p = pg(
@@ -134,10 +134,10 @@ public class SqlSelectPrepareTest {
                 Parameter.Kind.LITERAL,
                 Parameter.Kind.LITERAL);
 
-        assertEquals(new BigInteger("42"), p.getParameters().get(0).getValue());
+        assertEquals(42, p.getParameters().get(0).getValue());
         assertEquals("Hello", p.getParameters().get(1).getValue());
         assertEquals("101", p.getParameters().get(2).getValue());
-        assertEquals(new BigInteger("7"), p.getParameters().get(3).getValue());
+        assertEquals(7, p.getParameters().get(3).getValue());
     }
 
     @Test public void nestedOrderScopeDoesNotSwallowOuterWhereAndLimit() {
@@ -145,9 +145,9 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql(), p.getSql().contains("order by 1 limit ?"));
         assertTrue(p.getSql(), p.getSql().contains("where id=? order by 1 limit ?"));
         assertParameterKinds(p, Parameter.Kind.LITERAL, Parameter.Kind.LITERAL, Parameter.Kind.LITERAL);
-        assertEquals(new BigInteger("5"), p.getParameters().get(0).getValue());
-        assertEquals(new BigInteger("10"), p.getParameters().get(1).getValue());
-        assertEquals(new BigInteger("20"), p.getParameters().get(2).getValue());
+        assertEquals(5, p.getParameters().get(0).getValue());
+        assertEquals(10, p.getParameters().get(1).getValue());
+        assertEquals(20, p.getParameters().get(2).getValue());
     }
 
 
@@ -159,7 +159,7 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql(), p.getSql().contains("order by 1"));
         assertTrue(p.getSql(), p.getSql().contains("where id=?"));
         assertParameterKinds(p, Parameter.Kind.LITERAL);
-        assertEquals(new BigInteger("10"), p.getParameters().get(0).getValue());
+        assertEquals(10, p.getParameters().get(0).getValue());
     }
 
     @Test public void ordinaryFunctionArgumentsAreValues() {
@@ -178,6 +178,18 @@ public class SqlSelectPrepareTest {
         );
     }
 
+    @Test public void numericLiteralTypesFollowIntegerAndLongRanges() {
+        PreparedSql p = pg(
+                "select 17, 2, 2147483647, 2147483648, 9223372036854775807, "
+                        + "9223372036854775808, -9223372036854775808, 1.25, 2e+3"
+        ).prepare();
+
+        assertEquals("select ?, ?, ?, ?, ?, 9223372036854775808, -9223372036854775808, ?, ?", p.getSql());
+        assertEquals(Arrays.asList(17, 2, Integer.MAX_VALUE, 2147483648L, Long.MAX_VALUE,
+                        new BigDecimal("1.25"), new BigDecimal("2e+3")),
+                p.getParameters().stream().map(Parameter::getValue).collect(Collectors.toList()));
+    }
+
     @Test public void currentTimestampPrecisionIsRejected() {
         assertRejected(() -> pg(
                 "select current_timestamp(3) from t"
@@ -190,7 +202,7 @@ public class SqlSelectPrepareTest {
         select.setOrderBy("id + 30");
         PreparedSql p = select.prepare();
         // Runtime predicate is located BEFORE source WHERE (and therefore BEFORE its OFF).
-        assertEquals(new BigInteger("20"), p.getParameters().get(0).getValue());
+        assertEquals(20, p.getParameters().get(0).getValue());
         assertTrue(p.getSql().contains("x = 10"));
         assertTrue(p.getSql().contains("ORDER BY id + 30"));
         assertEquals(1, p.getParameters().size());
@@ -204,7 +216,7 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql().contains("ORDER BY 1"));
         assertTrue(p.getSql().contains("limit ?"));
         assertParameterKinds(p, Parameter.Kind.LITERAL);
-        assertEquals(new BigInteger("25"), p.getParameters().get(0).getValue());
+        assertEquals(25, p.getParameters().get(0).getValue());
     }
 
     @Test public void hintsCommentsAndQuotedIdentifiersAreUntouched() {
@@ -255,7 +267,7 @@ public class SqlSelectPrepareTest {
                 Parameter.Kind.POSITIONAL
         );
         assertEquals(
-                new BigInteger("1"),
+                1,
                 p.getParameters().get(0).getValue()
         );
     }
@@ -282,7 +294,7 @@ public class SqlSelectPrepareTest {
         );
         assertParameterKinds(p, Parameter.Kind.LITERAL);
         assertEquals(
-                new BigInteger("10"),
+                10,
                 p.getParameters().get(0).getValue()
         );
     }
@@ -317,7 +329,7 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql(), p.getSql().contains("ORDER BY replace(code, 'a', 'b')"));
         assertFalse(p.getSql(), p.getSql().contains("~"));
         assertParameterKinds(p, Parameter.Kind.LITERAL);
-        assertEquals(new BigInteger("100"), p.getParameters().get(0).getValue());
+        assertEquals(100, p.getParameters().get(0).getValue());
     }
 
     @Test public void legacyTildeProtectsWholeSelectDuringStructuralEdits() {
@@ -403,7 +415,7 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql(), p.getSql().contains("LIMIT ?"));
         assertParameterKinds(p, Parameter.Kind.LITERAL);
         assertEquals(
-                new BigInteger("10"),
+                10,
                 p.getParameters().get(0).getValue()
         );
     }
@@ -418,7 +430,7 @@ public class SqlSelectPrepareTest {
                 "FETCH FIRST ? ROWS ONLY"));
         assertParameterKinds(p, Parameter.Kind.LITERAL);
         assertEquals(
-                new BigInteger("10"),
+                10,
                 p.getParameters().get(0).getValue()
         );
     }
@@ -485,7 +497,7 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql().contains("::pg_catalog.numeric(12,5)"));
         assertTrue(p.getSql().contains("?::varchar(32)"));
         assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.LITERAL);
-        assertEquals(new BigInteger("7"), p.getParameters().get(1).getValue());
+        assertEquals(7, p.getParameters().get(1).getValue());
     }
 
     @Test public void precisionTypedStringIsRejected() {

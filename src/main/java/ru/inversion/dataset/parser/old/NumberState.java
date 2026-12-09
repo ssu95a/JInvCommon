@@ -1,6 +1,6 @@
 package ru.inversion.dataset.parser.old;
 
-import ru.inversion.utils.converter.TypeConverter;
+import ru.inversion.dataset.parser.SqlNumericLiteral;
 
 import java.math.BigDecimal;
 
@@ -62,14 +62,11 @@ public class NumberState extends AbstractState {
 
 		if( isDecimal )
 			return new SQLItem( new BigDecimal( numberText.toString() ), SQLItem.ItemTypeEnum.DECIMAL );
-		else
-		{
-			if( numberText.length() <= 19  ) {
 
-				return new SQLItem( TypeConverter.convert( numberText.toString(), Number.class ), SQLItem.ItemTypeEnum.INTEGER );
-				//return new SQLItem( Long.parseLong( numberText.toString() ), SQLItem.ItemTypeEnum.INTEGER );
-			}
-			return new SQLItem( numberText.toString(), SQLItem.ItemTypeEnum.STRING );
-		}
+		String text = numberText.toString();
+		Number value = SqlNumericLiteral.parse(text);
+		return value == null
+				? new SQLItem( text, SQLItem.ItemTypeEnum.TEXT_EXPRESSION )
+				: new SQLItem( value, SQLItem.ItemTypeEnum.INTEGER );
 	}
 }

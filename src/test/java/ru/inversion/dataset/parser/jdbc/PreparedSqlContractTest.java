@@ -2,7 +2,6 @@ package ru.inversion.dataset.parser.jdbc;
 
 import org.junit.Test;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,7 +16,7 @@ public class PreparedSqlContractTest {
         Parameter positional = Parameter.positional();
         Parameter named = Parameter.named("id");
         Parameter numbered = Parameter.numbered(2);
-        Parameter literal = Parameter.literal(new BigInteger("10"));
+        Parameter literal = Parameter.literal(10);
 
         assertEquals(Parameter.Kind.POSITIONAL, positional.getKind());
 
@@ -28,7 +27,7 @@ public class PreparedSqlContractTest {
         assertEquals(2, numbered.getNumber());
 
         assertEquals(Parameter.Kind.LITERAL, literal.getKind());
-        assertEquals(new BigInteger("10"), literal.getValue());
+        assertEquals(10, literal.getValue());
     }
 
     @Test

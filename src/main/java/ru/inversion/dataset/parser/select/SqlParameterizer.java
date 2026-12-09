@@ -1,14 +1,13 @@
 package ru.inversion.dataset.parser.select;
 
+import ru.inversion.dataset.parser.SqlNumericLiteral;
 import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
 import ru.inversion.dataset.parser.lexer.SqlKeyword;
 import ru.inversion.dataset.parser.lexer.SqlScanner;
 import ru.inversion.utils.Checks;
 import ru.inversion.utils.Tags;
-import ru.inversion.utils.converter.TypeConverter;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -238,13 +237,14 @@ public final class SqlParameterizer {
                             && !legacyProtected
                             && typeDepth < 0
                             && orderDepth < 0) {
-                        sql.append('?');
-                        parameters.add(Parameter.literal(
-                                literalValue(kind, token.text(source))));
+                        Object value = literalValue(kind, token.text(source));
+                        if (value != null) {
+                            sql.append('?');
+                            parameters.add(Parameter.literal(value));
+                            break;
+                        }
                     }
-                    else {
-                        sql.append(source, token.start(), token.end());
-                    }
+                    sql.append(source, token.start(), token.end());
                     break;
 
                 default:
@@ -381,11 +381,7 @@ public final class SqlParameterizer {
             return text.substring(1, text.length() - 1).replace("''", "'");
 
         try {
-            return text.indexOf('.') >= 0
-                    || text.indexOf('e') >= 0
-                    || text.indexOf('E') >= 0
-                    ? new BigDecimal(text)
-                    : TypeConverter.convert( text, Number.class );
+            return SqlNumericLiteral.parse(text);
         }
         catch (NumberFormatException ex) {
             throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Invalid numeric literal: " + text, ex);
