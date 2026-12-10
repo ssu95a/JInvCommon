@@ -1,7 +1,10 @@
 package ru.inversion.db.rs;
 
 import ru.inversion.utils.IExceptionInfo;
+import ru.inversion.utils.S;
 import ru.inversion.utils.Tags;
+
+import java.util.StringJoiner;
 
 /**
  *
@@ -56,7 +59,26 @@ public class RSException extends RuntimeException implements IExceptionInfo {
     }
     /** */
     public static void throwOnCreateIterableOnEntity( Class clazz, Throwable cause ) {
-        throw new RSException( Tags.PRODUCT_LABEL + "Error when creating an 'Iterable' for class " + clazz.getName(), cause );
+        throwOnCreateIterableOnEntity(clazz, null, null, null, cause);
+    }
+
+    static void throwOnCreateIterableOnEntity(Class<?> clazz, String sql, String where, String orderBy, Throwable cause) {
+        String message = Tags.PRODUCT_LABEL + "Error when creating an 'Iterable' for class "
+                + (clazz == null ? "<null>" : clazz.getName());
+        StringJoiner details = new StringJoiner("\n");
+
+        if (!S.isNullOrEmpty(sql))
+            details.add("SQL:\n" + sql);
+        if (!S.isNullOrEmpty(where))
+            details.add("WHERE fragment:\n" + where);
+        if (!S.isNullOrEmpty(orderBy))
+            details.add("ORDER BY fragment:\n" + orderBy);
+
+        if (details.length() == 0)
+            throw new RSException(message, cause);
+
+        String detailMessage = details.toString();
+        throw new RSException(message + "\n" + detailMessage, detailMessage, cause);
     }
     /** */
     public static void throwOnCreateIterableOnResultSet( Class clazz, Throwable cause ) {

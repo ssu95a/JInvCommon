@@ -319,13 +319,16 @@ public class RSUtils {
      */
     public static <P> Iterable<P> createIterable( Connection connection, Class<? extends P> entityClass, String strWhere, String strOrderBy, IParameters parameters) {
 
+        String strSQL = null;
+        boolean sqlBuilt = false;
+
         try {
 
             Objects.requireNonNull( entityClass, "entityClass is null");
 
             TaskContext tc = TCStorage.INSTANCE().getByConnection(connection);
             SqlDialect dialect = tc.dialect();
-            String strSQL = XXIDsDao.getNativeQuery(
+            strSQL = XXIDsDao.getNativeQuery(
                     tc, entityClass, null);
 
             if( strSQL == null ) {
@@ -364,10 +367,12 @@ public class RSUtils {
                 strSQL = select.buildSql();
             }
 
+            sqlBuilt = true;
             return createIterable( connection, entityClass, strSQL, parameters );
         }
         catch( Throwable th ) {
-            RSException.throwOnCreateIterableOnEntity( entityClass, th );
+            RSException.throwOnCreateIterableOnEntity( entityClass, strSQL,
+                    sqlBuilt ? null : strWhere, sqlBuilt ? null : strOrderBy, th );
         }
         return null;
     }
