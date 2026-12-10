@@ -378,7 +378,7 @@ public final class SqlSelect {
             String sql = buildSql();
             preparedSql = SqlParameterizer.prepare(
                     sql,
-                    scanner.scan(sql),
+                    sql == source ? sourceTokens : scanner.scan(sql),
                     scanner instanceof OracleSqlScanner
             );
         }
