@@ -1,8 +1,10 @@
 package ru.inversion.db.rs;
 
+import ru.inversion.dataset.DataSetException;
 import ru.inversion.dataset.IDataReader;
 import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.IRowMapper;
+import ru.inversion.dataset.impl.DataSetSelectBuilder;
 import ru.inversion.dataset.impl.JDBCDataReader;
 import ru.inversion.dataset.impl.XXIDsDao;
 import ru.inversion.db.dialect.SqlDialect;
@@ -226,24 +228,23 @@ public class RSUtils {
      */
     public static <P> Iterable<P> createIterable( Connection connection, Class<? extends P> clazz, String strSQL, IParameters parameters ) {
         try {
-
-            //ArrayList f;
-
             PreparedSql sql = new SqlSelect(
                     strSQL,
                     TCStorage.INSTANCE().getByConnection(connection).dialect()
             ).prepare();
-
-            final JDBCDataReader<? extends P> dataReader =
-                    new JDBCDataReader<>( connection, sql, null, clazz, false );
-            dataReader.executeQuery( parameters );
-
-            return U.<P>iterable( (Iterator<P>)IDataReader.iterator( dataReader, 50 ));
+            return createIterable( connection, clazz, sql, parameters );
         }
         catch( Throwable th ) {
             RSException.throwOnCreateIterableOnSQL( strSQL, clazz, th );
         }
         return null;
+    }
+
+    private static <P> Iterable<P> createIterable(
+            Connection connection, Class<? extends P> clazz, PreparedSql sql, IParameters parameters ) throws DataSetException {
+        JDBCDataReader<? extends P> dataReader = new JDBCDataReader<>( connection, sql, null, clazz, false );
+        dataReader.executeQuery( parameters );
+        return U.<P>iterable( (Iterator<P>)IDataReader.iterator( dataReader, 50 ));
     }
 
     /**
@@ -320,7 +321,7 @@ public class RSUtils {
     public static <P> Iterable<P> createIterable( Connection connection, Class<? extends P> entityClass, String strWhere, String strOrderBy, IParameters parameters) {
 
         String strSQL = null;
-        boolean sqlBuilt = false;
+        PreparedSql sql = null;
 
         try {
 
@@ -355,24 +356,23 @@ public class RSUtils {
                         ) );
             }
 
-            if( !S.isNullOrEmpty(strWhere) || !S.isNullOrEmpty(strOrderBy) ) {
-                SqlSelect select = new SqlSelect( strSQL, dialect );
-
-                if( !S.isNullOrEmpty(strWhere) )
-                    select.setPredicates( Collections.singletonList(strWhere) );
-
-                if( !S.isNullOrEmpty(strOrderBy) )
-                    select.setOrderBy( strOrderBy );
-
-                strSQL = select.buildSql();
+            String orderBy = strOrderBy == null ? null : strOrderBy.trim();
+            if( !S.isNullOrEmpty(strWhere) || !S.isNullOrEmpty(orderBy) ) {
+                sql = new DataSetSelectBuilder( strSQL, dialect )
+                        .addPredicate(strWhere)
+                        .orderBy(orderBy)
+                        .prepare();
             }
+            else
+                sql = new SqlSelect( strSQL, dialect ).prepare();
 
-            sqlBuilt = true;
-            return createIterable( connection, entityClass, strSQL, parameters );
+            return createIterable( connection, entityClass, sql, parameters );
         }
         catch( Throwable th ) {
-            RSException.throwOnCreateIterableOnEntity( entityClass, strSQL,
-                    sqlBuilt ? null : strWhere, sqlBuilt ? null : strOrderBy, th );
+            RSException.throwOnCreateIterableOnEntity( entityClass,
+                    sql == null ? strSQL : sql.getSql(),
+                    sql == null ? strWhere : null,
+                    sql == null ? strOrderBy : null, th );
         }
         return null;
     }
