@@ -63,42 +63,57 @@ final class PGAnonymousSqlValues {
 
     private PGAnonymousSqlValues() {}
 
-    static boolean isNativeStructured(Integer type) {
+    /** */
+    static boolean isNativeStructured( Integer type )
+    {
         return type != null && (type == Types.STRUCT || type == Types.ARRAY);
     }
 
+    /** */
     static boolean isJsonDocument(Integer type) {
         return type != null && (type == JSON_STRUCT || type == JSON_ARRAY);
     }
 
-    static String nativeType(ParameterMetadata<?> parameter) {
+    /** */
+    static String nativeType(ParameterMetadata<?> parameter)
+    {
         String type = parameter.getElementType();
-        if (type != null) {
+
+        if( type != null)
+        {
             boolean arraySuffix = parameter.getSQLType() == Types.ARRAY && type.endsWith("[]");
+
             String name = arraySuffix ? type.substring(0, type.length() - 2) : type;
-            if (TYPE_NAME.matcher(name).matches())
+
+            if( TYPE_NAME.matcher(name).matches() )
                 return parameter.getSQLType() == Types.ARRAY ? arrayType(type) : type;
         }
         throw new CallException(Tags.PRODUCT_LABEL + "Invalid PostgreSQL type name for parameter " + parameter.getIdentifier() + ": " + type);
     }
 
-    private static String arrayType(String type) {
+    /** */
+    private static String arrayType(String type)
+    {
         String name = type.substring(type.lastIndexOf('.') + 1);
         return type.endsWith("[]") || name.startsWith("_") || name.startsWith("\"_") ? type : type + "[]";
     }
 
     // Метаданные STRUCT ожидают фактические имена схемы и типа из каталога.
-    private static String metadataType(String type) {
+    private static String metadataType(String type)
+    {
         String[] parts = type.split("\\.");
-        for (int i = 0; i < parts.length; i++) {
+        for (int i = 0; i < parts.length; i++)
+        {
             String part = parts[i];
             parts[i] = part.startsWith("\"") ? part.substring(1, part.length() - 1) : part.toLowerCase(Locale.ROOT);
         }
-        return String.join(".", parts);
+        return String.join( ".", parts);
     }
 
+    /** */
     static String documentInput(TaskContext tc, ParameterMetadata<?> parameter, Object value) throws SQLException {
-        if (value instanceof CharSequence || value instanceof IJsonable) {
+        if( value instanceof CharSequence || value instanceof IJsonable )
+        {
             String text = value instanceof IJsonable ? ((IJsonable)value).toJson() : value.toString();
             document(parse(text), parameter.getSQLType() == JSON_ARRAY);
             return text;
@@ -106,27 +121,39 @@ final class PGAnonymousSqlValues {
         return input(tc, parameter, value).toString();
     }
 
-    static JsonValue input(TaskContext tc, ParameterMetadata<?> parameter, Object value) throws SQLException {
+    /** */
+    static JsonValue input(TaskContext tc, ParameterMetadata<?> parameter, Object value) throws SQLException
+    {
         int type = parameter.getSQLType();
+
         boolean array = type == Types.ARRAY || type == JSON_ARRAY;
+
         String elementType = parameter.getElementType();
-        if (value instanceof CharSequence || value instanceof IJsonable) {
+
+        if( value instanceof CharSequence || value instanceof IJsonable )
+        {
             String json = value instanceof IJsonable ? ((IJsonable)value).toJson() : value.toString();
-            return document(parse(json), array);
+            return document( parse(json), array );
         }
+
         if (value instanceof JsonValue)
             return document((JsonValue)value, array);
-        if (value instanceof PGobject) {
+
+        if( value instanceof PGobject )
+        {
             JsonValue json = jsonValue(tc, value);
             return isJsonDocument(type) ? document(json, array) : json;
         }
+
         if (!array)
             return objectValue(tc, elementType == null ? null : metadataType(elementType), value);
 
         String structType = elementType == null ? null : arrayStructType(tc, elementType);
+
         return arrayValue(tc, structType, value);
     }
 
+    /** */
     static Object output(TaskContext tc, ParameterMetadata<?> parameter, JsonValue value) throws SQLException {
         if (value == JsonValue.NULL)
             return null;
@@ -232,36 +259,50 @@ final class PGAnonymousSqlValues {
         return objectValue(tc, structType, value);
     }
 
+    /** */
     private static JsonValue jsonValue(TaskContext tc, Object value) throws SQLException {
-        if (value == null)
+
+        if( value == null )
             return JsonValue.NULL;
-        if (value instanceof JsonValue)
+
+        if( value instanceof JsonValue )
             return (JsonValue)value;
-        if (value instanceof IJsonable)
+
+        if( value instanceof IJsonable )
             return parse(((IJsonable)value).toJson());
-        if (value instanceof PGobject) {
+
+        if( value instanceof PGobject )
+        {
             PGobject pg = (PGobject)value;
-            if (pg.getValue() == null)
+            if( pg.getValue() == null )
                 return JsonValue.NULL;
-            return "json".equals(pg.getType()) || "jsonb".equals(pg.getType())
-                    ? parse(pg.getValue()) : JSON.createValue(pg.getValue());
+            return "json".equals(pg.getType()) || "jsonb".equals(pg.getType()) ? parse(pg.getValue()) : JSON.createValue(pg.getValue());
         }
-        if (value instanceof Boolean)
+
+        if( value instanceof Boolean)
             return (Boolean)value ? JsonValue.TRUE : JsonValue.FALSE;
-        if (value instanceof BigDecimal)
+
+        if( value instanceof BigDecimal )
             return JSON.createValue((BigDecimal)value);
-        if (value instanceof BigInteger)
+
+        if( value instanceof BigInteger )
             return JSON.createValue((BigInteger)value);
-        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long)
+
+        if( value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long )
             return JSON.createValue(((Number)value).longValue());
-        if (value instanceof Float || value instanceof Double) {
+
+        if( value instanceof Float || value instanceof Double )
+        {
             double number = ((Number)value).doubleValue();
             return Double.isFinite(number) ? JSON.createValue(new BigDecimal(value.toString())) : JSON.createValue(value.toString());
         }
-        if (isArray(value))
+
+        if( isArray(value))
             return arrayValue(tc, null, value);
-        if (value instanceof Map || value instanceof Struct || value.getClass().isAnnotationPresent(Entity.class))
+
+        if( value instanceof Map || value instanceof Struct || value.getClass().isAnnotationPresent(Entity.class) )
             return objectValue(tc, null, value);
+
         return JSON.createValue(scalarText(value, null));
     }
 
@@ -326,16 +367,24 @@ final class PGAnonymousSqlValues {
         return value instanceof JsonObject || value instanceof JsonArray ? value : scalarValue(value, javaType);
     }
 
-    static String scalarText(Object value, Integer sqlType) {
-        if (value instanceof Date && !(value instanceof java.sql.Date || value instanceof java.sql.Time)
-                && Integer.valueOf(Types.TIMESTAMP_WITH_TIMEZONE).equals(sqlType))
+    /** */
+    static String scalarText(Object value, Integer sqlType)
+    {
+        if( value instanceof Date
+            && !(value instanceof java.sql.Date || value instanceof java.sql.Time)
+            && Integer.valueOf(Types.TIMESTAMP_WITH_TIMEZONE).equals(sqlType)
+        )
             return ((Date)value).toInstant().toString();
-        if (value instanceof Timestamp)
+
+        if( value instanceof Timestamp )
             return ISO_LOCAL_DATE_TIME.format(((Timestamp)value).toLocalDateTime());
-        if (value instanceof java.sql.Time)
+
+        if( value instanceof java.sql.Time)
             return ISO_LOCAL_TIME.format(((java.sql.Time)value).toLocalTime());
-        if (value instanceof java.sql.Date)
+
+        if( value instanceof java.sql.Date )
             return ((java.sql.Date)value).toLocalDate().toString();
+
         if (value instanceof Date)
             return ISO_LOCAL_DATE_TIME.format(((Date)value).toInstant().atZone(ZoneId.systemDefault()));
         if (value instanceof LocalDateTime)
@@ -350,7 +399,8 @@ final class PGAnonymousSqlValues {
     }
 
     /** Преобразует ISO-строки PostgreSQL без потери дробной части времени. */
-    private static Object scalarValue(JsonValue value, Class<?> javaType) {
+    private static Object scalarValue(JsonValue value, Class<?> javaType)
+    {
         switch (value.getValueType()) {
             case NULL:
                 return null;

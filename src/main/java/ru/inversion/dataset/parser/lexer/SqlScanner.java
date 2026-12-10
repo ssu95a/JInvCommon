@@ -96,7 +96,7 @@ public abstract class SqlScanner {
     /** */
     public final List<Token> scan( String sql )
     {
-       Checks.Require.text(sql, "sql");
+       Checks.Require.text( sql, "sql");
 
         List<Token> result = new ArrayList<>();
 
@@ -104,7 +104,7 @@ public abstract class SqlScanner {
 
         while( offset < sql.length() )
         {
-            Token token = recognize(sql, offset);
+            Token token = recognize( sql, offset);
 
             if( token == null )
                 throw new IllegalArgumentException( "Unsupported SQL syntax at offset " + offset + ": '" + sql.charAt(offset) + "'");
