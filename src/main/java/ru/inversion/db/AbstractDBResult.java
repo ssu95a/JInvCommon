@@ -1,5 +1,9 @@
 package ru.inversion.db;
 
+import ru.inversion.datacall.CallException;
+import ru.inversion.datacall.IDataCall;
+import ru.inversion.datacall.ParameterMetadata;
+import ru.inversion.datacall.SQLCallBuilder;
 import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.IRowMapper;
 import ru.inversion.dataset.impl.DataSetSelectBuilder;
@@ -11,6 +15,7 @@ import ru.inversion.meta.IEntityColumn;
 import ru.inversion.meta.IEntityMetaData;
 import ru.inversion.meta.IEntityProperty;
 import ru.inversion.tc.TaskContext;
+import ru.inversion.utils.AutoCloseableList;
 import ru.inversion.utils.ParametersValues;
 import ru.inversion.utils.S;
 import ru.inversion.utils.Tags;
@@ -21,16 +26,18 @@ import ru.inversion.dataset.parser.select.SqlSelect;
 import javax.persistence.Entity;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.net.URL;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Common lightweight configuration and mapping for one JDBC query.
+ * Общие настройки запроса и вызова хранимого кода.
  *
  * <p>The object is mutable and is not thread-safe. It never owns or closes
  * the supplied {@link TaskContext} or its connection.</p>
@@ -65,6 +72,9 @@ public abstract class AbstractDBResult<
     private String directSql;
     private String queryName;
     private PreparedSql preparedSql;
+    private URL storedUrl;
+    private String storedName;
+    private Comparable<?> out;
 
     protected AbstractDBResult(TaskContext tc) {
         taskContext = Objects.requireNonNull(tc, "tc");
@@ -114,6 +124,38 @@ public abstract class AbstractDBResult<
         queryName = null;
         mode = ModeEnum.QUERY;
         invalidateSql();
+        return self();
+    }
+
+    /** Вызывает процедуру по имени @NamedStoredProcedureQuery на runClass или valueClass. */
+    public C stored(String name) {
+        return stored(null, name);
+    }
+
+    /** Вызывает именованное выражение из XML. */
+    public C stored(URL url, String name) {
+        String expression = optionalText(name);
+        if( expression == null )
+            throw new IllegalArgumentException("Stored expression name is required");
+
+        storedUrl = url;
+        storedName = expression;
+        out = null;
+        return mode(ModeEnum.STORED);
+    }
+
+    /** Выбирает OUT или INOUT, если у вызова несколько выходов. */
+    public C out(String name) {
+        out = Objects.requireNonNull(name, "name");
+        return self();
+    }
+
+    /** Выбирает позиционный OUT или INOUT по индексу из метаданных DataCall. */
+    public C out(int index) {
+        if( index < 0 )
+            throw new IllegalArgumentException("OUT index must be >= 0");
+
+        out = index;
         return self();
     }
 
@@ -197,6 +239,13 @@ public abstract class AbstractDBResult<
 
     @Override
     public Object getParameter(String parameterName) {
+        Object value = findParameter(parameterName);
+        if( value == NO_PARAMETER_VALUE )
+            throw missingParameter(parameterName);
+        return value;
+    }
+
+    private Object findParameter(String parameterName) {
         if( parametersValues.hasParameter(parameterName) ) {
             Object value = parametersValues.getParameter(parameterName);
             if( value != NO_PARAMETER_VALUE )
@@ -210,11 +259,18 @@ public abstract class AbstractDBResult<
                 return value;
         }
 
-        throw missingParameter(parameterName);
+        return NO_PARAMETER_VALUE;
     }
 
     @Override
     public Object getParameter(int parameterIndex) {
+        Object value = findParameter(parameterIndex);
+        if( value == NO_PARAMETER_VALUE )
+            throw missingParameter(parameterIndex);
+        return value;
+    }
+
+    private Object findParameter(int parameterIndex) {
         if( parametersValues.hasParameter(parameterIndex) ) {
             Object value = parametersValues.getParameter(parameterIndex);
             if( value != NO_PARAMETER_VALUE )
@@ -228,7 +284,100 @@ public abstract class AbstractDBResult<
                 return value;
         }
 
-        throw missingParameter(parameterIndex);
+        return NO_PARAMETER_VALUE;
+    }
+
+    /** Выполняет DataCall, оставляя его и полученные курсоры под управлением resources. */
+    final Object executeStored(AutoCloseableList resources, boolean cursor) {
+        if( storedName == null )
+            throw new IllegalStateException("Configure the stored expression with stored(...)");
+        if( where != null || orderBy != null )
+            throw new IllegalStateException("WHERE and ORDER BY apply only to SELECT");
+
+        SQLCallBuilder builder = SQLCallBuilder.NEW(taskContext)
+                .name(storedName).closeAfterExecute(false);
+        IDataCall call = storedUrl != null
+                ? builder.url(storedUrl).build()
+                : builder.runClass(runClass == null ? valueClass : runClass).build();
+        resources.add(call);
+
+        ParameterMetadata<?> output = storedOutput(call);
+        boolean cursorOutput = isCursor(output);
+        if( cursor != cursorOutput )
+            throw new IllegalArgumentException(cursor
+                    ? "DBIterResult requires a REF_CURSOR output: " + output.getIdentifier()
+                    : "Use DBIterResult for REF_CURSOR output: " + output.getIdentifier());
+
+        for( ParameterMetadata<?> parameter : call.getParameterIter() ) {
+            if( parameter.isOut() && isCursor(parameter)
+                    && parameter.getParameterType() != null
+                    && parameter.getParameterType() != ResultSet.class )
+                throw new IllegalArgumentException("Declare REF_CURSOR as ResultSet: "
+                        + parameter.getIdentifier());
+            if( parameter.isIn() )
+                bindStoredInput(call, parameter);
+        }
+
+        Object selected = output.getIdentifier();
+        Object[] result = { NO_PARAMETER_VALUE };
+        call.setValueListener((id, value) -> {
+            if( value instanceof ResultSet )
+                resources.add((ResultSet)value);
+            if( selected.equals(id) )
+                result[0] = value;
+        });
+
+        call.execute();
+
+        if( result[0] == NO_PARAMETER_VALUE )
+            throw new CallException("OUT parameter was not returned: " + selected + " in " + storedName);
+        return result[0];
+    }
+
+    private ParameterMetadata<?> storedOutput(IDataCall call) {
+        if( out != null ) {
+            ParameterMetadata<?> parameter = call.getParameterMetadata(out);
+            if( parameter != null && parameter.isOut() )
+                return parameter;
+            throw new IllegalArgumentException("No OUT or INOUT parameter '" + out + "' in " + storedName);
+        }
+
+        ParameterMetadata<?> output = null;
+        for( ParameterMetadata<?> parameter : call.getParameterIter() ) {
+            if( !parameter.isOut() )
+                continue;
+            if( output != null )
+                throw new IllegalStateException("Select an output with out(...) for " + storedName);
+            output = parameter;
+        }
+        if( output == null )
+            throw new IllegalStateException("No OUT or INOUT parameters in " + storedName);
+        return output;
+    }
+
+    private void bindStoredInput(IDataCall call, ParameterMetadata<?> parameter) {
+        if( parameter.isIndexed() ) {
+            int index = parameter.getPosition();
+            call.setParameter(index, storedInput(parameter, findParameter(index)));
+        }
+        else {
+            String name = parameter.getName();
+            call.setParameter(name, storedInput(parameter, findParameter(name)));
+        }
+    }
+
+    private static Object storedInput(ParameterMetadata<?> parameter, Object value) {
+        if( value != NO_PARAMETER_VALUE )
+            return value;
+        if( parameter.getDefaultValue() != null )
+            return parameter.getDefaultValue();
+        throw missingParameter(parameter.getIdentifier());
+    }
+
+    private static boolean isCursor(ParameterMetadata<?> parameter) {
+        return Integer.valueOf(Types.REF_CURSOR).equals(parameter.getSQLType())
+                || Integer.valueOf(-10).equals(parameter.getSQLType())
+                || parameter.getParameterType() == ResultSet.class;
     }
 
     /** Build and cache the immutable SQL/parameter plan. */
@@ -247,7 +396,7 @@ public abstract class AbstractDBResult<
                 break;
             case STORED:
                 throw new UnsupportedOperationException(
-                        "STORED mode has no defined result contract");
+                        "PreparedSql is available in QUERY and TABLE modes");
             default:
                 throw new IllegalStateException("Unknown mode: " + mode);
         }

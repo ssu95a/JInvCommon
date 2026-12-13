@@ -3,10 +3,11 @@ package ru.inversion.db;
 import ru.inversion.dataset.IRowMapper;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
+import ru.inversion.utils.AutoCloseableList;
 
+import java.net.URL;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -15,11 +16,11 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Lightweight streaming query.
+ * Построчное чтение SELECT или OUT-курсора.
  *
- * <p>The returned iterator closes its ResultSet and PreparedStatement when it
- * reaches EOF. Use this DBIterResult in try-with-resources when iteration may
- * stop early.</p>
+ * <p>При исчерпании строк закрывает JDBC-ресурсы. Для досрочного выхода
+ * используйте try-with-resources. OUT-курсор передаётся как {@link ResultSet},
+ * а этот класс преобразует его строки в результат.</p>
  *
  * <pre>{@code
  * DBIterResult.query(tc, "SELECT ID FROM PERSON WHERE STATUS=:status", Long.class)
@@ -49,6 +50,20 @@ public class DBIterResult<R,V>
         return new DBIterResult<Object,V>(tc, valueClass).sql(sql);
     }
 
+    /** Создаёт вызов по имени @NamedStoredProcedureQuery с OUT-курсором. */
+    public static <R,V> DBIterResult<R,V> stored(
+            TaskContext tc, Class<R> runClass, String name, Class<V> valueClass
+    ) {
+        return new DBIterResult<>(tc, runClass, valueClass).stored(name);
+    }
+
+    /** Создаёт вызов выражения с OUT-курсором из XML. */
+    public static <V> DBIterResult<Object,V> stored(
+            TaskContext tc, URL url, String name, Class<V> valueClass
+    ) {
+        return new DBIterResult<Object,V>(tc, valueClass).stored(url, name);
+    }
+
     public DBIterResult(TaskContext tc) {
         super(tc);
     }
@@ -67,7 +82,7 @@ public class DBIterResult<R,V>
         runClass(runClass);
     }
 
-    /** Zero keeps the JDBC driver's default fetch size. */
+    /** Размер порции SELECT. Ноль оставляет настройку JDBC-драйвера. */
     public DBIterResult<R,V> fetchSize(int fetchSize) {
         if( fetchSize < 0 )
             throw new IllegalArgumentException(
@@ -85,36 +100,43 @@ public class DBIterResult<R,V>
         }
     }
 
-    /** Open a forward-only streaming iterator. */
+    /** Открывает итератор для SELECT или OUT-курсора. */
     public Iterator<V> execute() {
         close();
 
-        PreparedSql sql = preparedSql();
-        List<Object> values = jdbcValues(sql);
-        PreparedStatement statement = null;
+        boolean stored = mode == ModeEnum.STORED;
+        PreparedSql sql = stored ? null : preparedSql();
+        List<Object> values = stored ? null : jdbcValues(sql);
+        AutoCloseable owner = null;
         ResultSet rs = null;
 
         try {
-            statement = taskContext.getConnection()
-                    .prepareStatement(sql.getSql());
-            bind(statement, values);
+            if( stored ) {
+                AutoCloseableList resources = new AutoCloseableList(false);
+                owner = resources;
+                rs = (ResultSet)executeStored(resources, true);
+            }
+            else {
+                PreparedStatement statement = taskContext.getConnection().prepareStatement(sql.getSql());
+                owner = statement;
+                bind(statement, values);
+                if( fetchSize > 0 )
+                    statement.setFetchSize(fetchSize);
+                rs = statement.executeQuery();
+            }
 
-            if( fetchSize > 0 )
-                statement.setFetchSize(fetchSize);
-
-            rs = statement.executeQuery();
-            IRowMapper<V> rowMapper = createRowMapper(rs);
+            IRowMapper<V> rowMapper = rs == null ? null : createRowMapper(rs);
 
             Cursor cursor = new Cursor(
-                    statement, rs, rowMapper, sql, values);
-            statement = null;
+                    owner, rs, rowMapper, sql, values);
+            owner = null;
             rs = null;
             current = cursor;
 
             if( !cursor.advance() ) {
+                cursor.close();
                 if( throwOnNoDataFound )
-                    JInvDbException.throwNoDataFound(
-                            sql.getSql(), values);
+                    JInvDbException.throwNoDataFound(stored ? null : sql.getSql(), values);
 
                 return Collections.emptyIterator();
             }
@@ -122,8 +144,10 @@ public class DBIterResult<R,V>
             return cursor;
         }
         catch( Throwable failure ) {
-            closeAfterFailure(rs, statement, failure);
+            closeAfterFailure(stored ? null : rs, owner, failure);
             current = null;
+            if( stored && failure instanceof RuntimeException )
+                throw (RuntimeException)failure;
             throw executionFailure(failure, sql, values);
         }
     }
@@ -144,46 +168,25 @@ public class DBIterResult<R,V>
 
     private static void closeAfterFailure(
             ResultSet rs,
-            PreparedStatement statement,
+            AutoCloseable owner,
             Throwable failure
     ) {
-        SQLException closeFailure = closeResources(rs, statement);
-        if( closeFailure != null )
+        Throwable closeFailure = closeResources(rs, owner);
+        if( closeFailure != null && closeFailure != failure )
             failure.addSuppressed(closeFailure);
     }
 
-    private static SQLException closeResources(
-            ResultSet rs,
-            PreparedStatement statement
-    ) {
-        SQLException failure = null;
-
-        if( rs != null ) {
-            try {
-                rs.close();
-            }
-            catch( SQLException ex ) {
-                failure = ex;
-            }
+    private static Throwable closeResources(ResultSet rs, AutoCloseable owner) {
+        try( AutoCloseable execution = owner; ResultSet rows = rs ) {
+            return null;
         }
-
-        if( statement != null ) {
-            try {
-                statement.close();
-            }
-            catch( SQLException ex ) {
-                if( failure == null )
-                    failure = ex;
-                else
-                    failure.addSuppressed(ex);
-            }
+        catch( Throwable failure ) {
+            return failure;
         }
-
-        return failure;
     }
 
     private final class Cursor implements Iterator<V> {
-        private PreparedStatement statement;
+        private AutoCloseable owner;
         private ResultSet rs;
         private final IRowMapper<V> rowMapper;
         private final PreparedSql sql;
@@ -193,13 +196,13 @@ public class DBIterResult<R,V>
         private boolean ready;
 
         private Cursor(
-                PreparedStatement statement,
+                AutoCloseable owner,
                 ResultSet rs,
                 IRowMapper<V> rowMapper,
                 PreparedSql sql,
                 List<Object> values
         ) {
-            this.statement = statement;
+            this.owner = owner;
             this.rs = rs;
             this.rowMapper = rowMapper;
             this.sql = sql;
@@ -246,25 +249,26 @@ public class DBIterResult<R,V>
         }
 
         private void closeAfterFailure(Throwable failure) {
-            SQLException closeFailure = release();
-            if( closeFailure != null )
+            Throwable closeFailure = release();
+            if( closeFailure != null && closeFailure != failure )
                 failure.addSuppressed(closeFailure);
         }
 
         private void close() {
-            SQLException failure = release();
+            Throwable failure = release();
             if( failure != null )
                 throw executionFailure(failure, sql, values);
         }
 
-        private SQLException release() {
+        private Throwable release() {
             ResultSet currentResultSet = rs;
-            PreparedStatement currentStatement = statement;
+            AutoCloseable currentOwner = owner;
             rs = null;
-            statement = null;
+            owner = null;
             ready = false;
             cursorClosed(this);
-            return closeResources(currentResultSet, currentStatement);
+            // OUT-курсоры закрывает список ресурсов DataCall.
+            return closeResources(sql == null ? null : currentResultSet, currentOwner);
         }
     }
 }

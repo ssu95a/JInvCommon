@@ -9,10 +9,15 @@ import javax.persistence.Entity;
 import javax.persistence.Id;
 import javax.persistence.NamedNativeQueries;
 import javax.persistence.NamedNativeQuery;
+import javax.persistence.NamedStoredProcedureQueries;
+import javax.persistence.NamedStoredProcedureQuery;
+import javax.persistence.ParameterMode;
+import javax.persistence.StoredProcedureParameter;
 import javax.persistence.Table;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -23,8 +28,10 @@ import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +51,21 @@ public class DBResultTest {
                     query = "SELECT VALUE FROM PG_VALUES WHERE ID=:id")
     })
     private static final class QueryHolder {
+    }
+
+    @NamedStoredProcedureQueries({
+            @NamedStoredProcedureQuery(name = "updateValue", procedureName = "update_value",
+                    parameters = {
+                            @StoredProcedureParameter(name = "value", type = Long.class, mode = ParameterMode.INOUT),
+                            @StoredProcedureParameter(name = "other", type = Long.class, mode = ParameterMode.OUT)
+                    }),
+            @NamedStoredProcedureQuery(name = "findRows", procedureName = "find_rows",
+                    parameters = {
+                            @StoredProcedureParameter(name = "rows", type = void.class, mode = ParameterMode.REF_CURSOR),
+                            @StoredProcedureParameter(name = "otherRows", type = void.class, mode = ParameterMode.REF_CURSOR)
+                    })
+    })
+    private static final class StoredQueries {
     }
 
     @Entity
@@ -118,7 +140,7 @@ public class DBResultTest {
     }
 
     @Test
-    void singleDoesNotPublishResultWhenClosingFails() throws Exception {
+    void singlePropagatesCloseFailureAndLeavesConnectionOpen() throws Exception {
         JdbcStub jdbc = new JdbcStub(
                 Collections.singletonList(new Object[] {42L}));
         jdbc.statementCloseFailure = new SQLException("statement close failed");
@@ -128,9 +150,51 @@ public class DBResultTest {
         JInvDbException failure = assertThrows(JInvDbException.class, query::execute);
 
         assertEquals(jdbc.statementCloseFailure, failure.getCause());
-        assertEquals(Optional.empty(), query.getLastResult());
         assertTrue(jdbc.resultSetClosed);
         assertTrue(jdbc.statementClosed);
+        assertFalse(jdbc.connectionClosed);
+    }
+
+    @Test
+    void storedRequiresOutputSelectionBeforeExecutionAndKeepsInputSeparate() throws Exception {
+        JdbcStub jdbc = new JdbcStub(Collections.emptyList());
+        jdbc.outValues.put(1, 21L);
+        jdbc.outValues.put(2, 42L);
+        DBSingleResult<StoredQueries,Long> query = DBSingleResult
+                .stored(taskContext(jdbc.connection()), StoredQueries.class, "updateValue", Long.class)
+                .set("value", 7L);
+
+        assertThrows(IllegalStateException.class, query::execute);
+        assertEquals(null, jdbc.sql);
+        assertThrows(IllegalArgumentException.class, () -> query.out("missing").execute());
+        assertEquals(null, jdbc.sql);
+
+        assertEquals(Optional.of(21L), query.out("value").execute());
+        assertEquals(Optional.of(42L), query.out("other").execute());
+        assertEquals(Collections.singletonList(7), jdbc.boundValues);
+        assertEquals(2, jdbc.statementCloseCount);
+        assertFalse(jdbc.connectionClosed);
+    }
+
+    @Test
+    void storedCursorClosesBothOutputsAndStatementAfterEarlyStop() throws Exception {
+        JdbcStub jdbc = new JdbcStub(Arrays.asList(new Object[] {1L}, new Object[] {2L}));
+        jdbc.databaseProduct = "Oracle";
+        jdbc.outCursors.addAll(Arrays.asList(1, 2));
+        DBIterResult<StoredQueries,Long> query = DBIterResult
+                .stored(taskContext(jdbc.connection()), StoredQueries.class, "findRows", Long.class)
+                .out("rows");
+
+        try( DBIterResult<StoredQueries,Long> ignored = query ) {
+            Iterator<Long> rows = query.execute();
+            assertEquals(Long.valueOf(1L), rows.next());
+            assertEquals(Arrays.asList(-10, -10), jdbc.registeredOutTypes);
+            assertEquals(0, jdbc.resultSetCloseCount);
+            assertEquals(0, jdbc.statementCloseCount);
+        }
+
+        assertEquals(2, jdbc.resultSetCloseCount);
+        assertEquals(1, jdbc.statementCloseCount);
         assertFalse(jdbc.connectionClosed);
     }
 
@@ -374,8 +438,12 @@ public class DBResultTest {
     private static final class JdbcStub {
         private final List<Object[]> rows;
         private final List<Object> boundValues = new ArrayList<>();
+        private final Map<Integer,Object> outValues = new HashMap<>();
+        private final List<Integer> outCursors = new ArrayList<>();
+        private final List<Integer> registeredOutTypes = new ArrayList<>();
 
         private String sql;
+        private String databaseProduct = "PostgreSQL";
         private int maxRows;
         private int fetchSize;
         private boolean resultSetClosed;
@@ -399,7 +467,7 @@ public class DBResultTest {
                     DatabaseMetaData.class,
                     (object, method, arguments) -> {
                         if( "getDatabaseProductName".equals(method.getName()) )
-                            return "PostgreSQL";
+                            return databaseProduct;
                         return defaultValue(method.getReturnType());
                     }
             );
@@ -409,7 +477,10 @@ public class DBResultTest {
                 switch( method.getName() ) {
                     case "prepareStatement":
                         sql = (String)arguments[0];
-                        return statement();
+                        return statement(PreparedStatement.class);
+                    case "prepareCall":
+                        sql = (String)arguments[0];
+                        return statement(CallableStatement.class);
                     case "getMetaData":
                         return metadata;
                     case "close":
@@ -424,10 +495,10 @@ public class DBResultTest {
             return connection;
         }
 
-        private PreparedStatement statement() {
+        private PreparedStatement statement(Class<? extends PreparedStatement> statementType) {
             final PreparedStatement[] result = new PreparedStatement[1];
             result[0] = proxy(
-                    PreparedStatement.class,
+                    statementType,
                     (object, method, arguments) -> {
                         switch( method.getName() ) {
                             case "setObject":
@@ -442,6 +513,12 @@ public class DBResultTest {
                             case "setFetchSize":
                                 fetchSize = (Integer)arguments[0];
                                 return null;
+                            case "registerOutParameter":
+                                registeredOutTypes.add((Integer)arguments[1]);
+                                return null;
+                            case "getObject":
+                                int position = (Integer)arguments[0];
+                                return outCursors.contains(position) ? resultSet(result[0]) : outValues.get(position);
                             case "executeQuery":
                                 return resultSet(result[0]);
                             case "getConnection":

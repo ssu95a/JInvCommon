@@ -13,8 +13,10 @@ import ru.inversion.utils.lstn.ListenerManFactory;
 
 import javax.persistence.NamedStoredProcedureQueries;
 import javax.persistence.NamedStoredProcedureQuery;
+import javax.persistence.ParameterMode;
 import javax.persistence.StoredProcedureParameter;
 import java.net.URL;
+import java.sql.ResultSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -280,14 +282,18 @@ public class SQLCallBuilder {
                 if( !first )
                     sb.append(", ");
 
+                boolean cursor = p.mode() == ParameterMode.REF_CURSOR;
+                ParameterMode mode = cursor ? OUT : p.mode();
+                Class<?> type = cursor ? ResultSet.class : p.type();
+
                 if( S.isNullOrEmpty( p.name() ) )
                 {
-                    cb.parameter( p.mode(), index++, Jt2St.get( p.type() ), null, p.type(), null, true );
+                    cb.parameter( mode, index++, Jt2St.get( type ), null, type, null, true );
                     sb.append("?");
                 }
                 else
                 {
-                    cb.parameter(p.mode(), p.name(), Jt2St.get(p.type()), null, p.type(), null, true);
+                    cb.parameter(mode, p.name(), Jt2St.get(type), null, type, null, true);
                     sb.append(" :").append( p.name() );
                     hasNamed = true;
                 }

@@ -3,14 +3,17 @@ package ru.inversion.db;
 import ru.inversion.dataset.IRowMapper;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
+import ru.inversion.utils.AutoCloseableList;
+import ru.inversion.utils.converter.TypeConverter;
 
+import java.net.URL;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Lightweight query returning at most the first row.
+ * Возвращает первую строку SELECT либо одно значение OUT или INOUT.
  *
  * <pre>{@code
  * Optional<Long> count = DBSingleResult
@@ -28,13 +31,25 @@ import java.util.Optional;
 public class DBSingleResult<R,V>
         extends AbstractDBResult<R,V,DBSingleResult<R,V>> {
 
-    private Optional<V> result = Optional.empty();
-
     /** Создаёт запрос из готового SELECT с указанным типом результата. */
     public static <V> DBSingleResult<Object,V> query(
             TaskContext tc, String sql, Class<V> valueClass
     ) {
         return new DBSingleResult<Object,V>(tc, valueClass).sql(sql);
+    }
+
+    /** Создаёт вызов по имени @NamedStoredProcedureQuery. */
+    public static <R,V> DBSingleResult<R,V> stored(
+            TaskContext tc, Class<R> runClass, String name, Class<V> valueClass
+    ) {
+        return new DBSingleResult<>(tc, runClass, valueClass).stored(name);
+    }
+
+    /** Создаёт вызов именованного выражения из XML. */
+    public static <V> DBSingleResult<Object,V> stored(
+            TaskContext tc, URL url, String name, Class<V> valueClass
+    ) {
+        return new DBSingleResult<Object,V>(tc, valueClass).stored(url, name);
     }
 
     public DBSingleResult(TaskContext tc) {
@@ -55,21 +70,16 @@ public class DBSingleResult<R,V>
         runClass(runClass);
     }
 
-    /** Результат последнего вызова execute(), если он завершился успешно. */
-    public Optional<V> getLastResult() {
-        return result;
-    }
-
     /**
-     * Execute the configured SELECT. SQL NULL in a scalar first column is
-     * represented by {@link Optional#empty()}, like an empty result set.
+     * SQL NULL в первой колонке или OUT возвращается как {@link Optional#empty()}.
+     * Флаг throwOnNoDataFound относится к SELECT без строк.
      */
     public Optional<V> execute() {
-        result = Optional.empty();
+        if( mode == ModeEnum.STORED )
+            return executeStoredValue();
 
         PreparedSql sql = preparedSql();
         List<Object> values = jdbcValues(sql);
-        Optional<V> fetched;
 
         try( PreparedStatement statement =
                      taskContext.getConnection()
@@ -83,18 +93,24 @@ public class DBSingleResult<R,V>
                         JInvDbException.throwNoDataFound(
                                 sql.getSql(), values);
 
-                    return result;
+                    return Optional.empty();
                 }
 
                 IRowMapper<V> rowMapper = createRowMapper(rs);
-                fetched = Optional.ofNullable(rowMapper.mapRow(rs, 0));
+                return Optional.ofNullable(rowMapper.mapRow(rs, 0));
             }
         }
         catch( Throwable failure ) {
             throw executionFailure(failure, sql, values);
         }
+    }
 
-        result = fetched;
-        return fetched;
+    @SuppressWarnings("unchecked")
+    private Optional<V> executeStoredValue() {
+        try( AutoCloseableList resources = new AutoCloseableList(false) ) {
+            Object value = executeStored(resources, false);
+            return Optional.ofNullable(valueClass == null || valueClass.isInstance(value)
+                    ? (V)value : TypeConverter.convert(value, valueClass));
+        }
     }
 }
