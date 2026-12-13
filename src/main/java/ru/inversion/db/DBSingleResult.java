@@ -13,6 +13,11 @@ import java.util.Optional;
  * Lightweight query returning at most the first row.
  *
  * <pre>{@code
+ * Optional<Long> count = DBSingleResult
+ *         .query(tc, "SELECT COUNT(*) FROM PERSON WHERE STATUS=:status", Long.class)
+ *         .set("status", 1)
+ *         .execute();
+ *
  * Optional<Person> person = new DBSingleResult<>(tc, Person.class)
  *         .table()
  *         .where("PERSON_ID=:id")
@@ -24,6 +29,13 @@ public class DBSingleResult<R,V>
         extends AbstractDBResult<R,V,DBSingleResult<R,V>> {
 
     private Optional<V> result = Optional.empty();
+
+    /** Создаёт запрос из готового SELECT с указанным типом результата. */
+    public static <V> DBSingleResult<Object,V> query(
+            TaskContext tc, String sql, Class<V> valueClass
+    ) {
+        return new DBSingleResult<Object,V>(tc, valueClass).sql(sql);
+    }
 
     public DBSingleResult(TaskContext tc) {
         super(tc);
@@ -43,7 +55,7 @@ public class DBSingleResult<R,V>
         runClass(runClass);
     }
 
-    /** Result of the last successful execution. */
+    /** Результат последнего вызова execute(), если он завершился успешно. */
     public Optional<V> getLastResult() {
         return result;
     }
@@ -57,6 +69,7 @@ public class DBSingleResult<R,V>
 
         PreparedSql sql = preparedSql();
         List<Object> values = jdbcValues(sql);
+        Optional<V> fetched;
 
         try( PreparedStatement statement =
                      taskContext.getConnection()
@@ -74,13 +87,14 @@ public class DBSingleResult<R,V>
                 }
 
                 IRowMapper<V> rowMapper = createRowMapper(rs);
-                V value = rowMapper.mapRow(rs, 0);
-                result = Optional.ofNullable(value);
-                return result;
+                fetched = Optional.ofNullable(rowMapper.mapRow(rs, 0));
             }
         }
         catch( Throwable failure ) {
             throw executionFailure(failure, sql, values);
         }
+
+        result = fetched;
+        return fetched;
     }
 }

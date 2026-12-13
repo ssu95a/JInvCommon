@@ -2,6 +2,7 @@ package ru.inversion.db;
 
 import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.IRowMapper;
+import ru.inversion.dataset.impl.DataSetSelectBuilder;
 import ru.inversion.dataset.impl.PreparedSqlValues;
 import ru.inversion.dataset.impl.XXIDsDao;
 import ru.inversion.db.dialect.SqlDialect;
@@ -24,7 +25,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -252,15 +252,13 @@ public abstract class AbstractDBResult<
                 throw new IllegalStateException("Unknown mode: " + mode);
         }
 
-        SqlSelect select = new SqlSelect(source, taskContext.dialect());
-
-        if( where != null )
-            select.setPredicates(Collections.singletonList(where));
-
-        if( orderBy != null )
-            select.setOrderBy(orderBy);
-
-        preparedSql = select.prepare();
+        SqlDialect dialect = taskContext.dialect();
+        preparedSql = where == null && orderBy == null
+                ? new SqlSelect(source, dialect).prepare()
+                : new DataSetSelectBuilder(source, dialect)
+                        .addPredicate(where)
+                        .orderBy(orderBy)
+                        .prepare();
         return preparedSql;
     }
 
@@ -481,6 +479,6 @@ public abstract class AbstractDBResult<
 
     @Override
     public void close() {
-        // DBSingleResult has no live resources after execute().
+        // DBSingleResult закрывает ресурсы до выхода из execute().
     }
 }

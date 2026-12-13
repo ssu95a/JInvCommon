@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Lightweight streaming query.
@@ -20,6 +22,10 @@ import java.util.NoSuchElementException;
  * stop early.</p>
  *
  * <pre>{@code
+ * DBIterResult.query(tc, "SELECT ID FROM PERSON WHERE STATUS=:status", Long.class)
+ *         .set("status", 1)
+ *         .forEachRow(this::acceptId);
+ *
  * try (DBIterResult<Object,Person> query =
  *              new DBIterResult<>(tc, Person.class)) {
  *     Iterator<Person> rows = query.table()
@@ -35,6 +41,13 @@ public class DBIterResult<R,V>
 
     private int fetchSize;
     private Cursor current;
+
+    /** Создаёт запрос из готового SELECT с указанным типом строки. */
+    public static <V> DBIterResult<Object,V> query(
+            TaskContext tc, String sql, Class<V> valueClass
+    ) {
+        return new DBIterResult<Object,V>(tc, valueClass).sql(sql);
+    }
 
     public DBIterResult(TaskContext tc) {
         super(tc);
@@ -62,6 +75,14 @@ public class DBIterResult<R,V>
 
         this.fetchSize = fetchSize;
         return this;
+    }
+
+    /** Выполняет запрос и закрывает курсор, в том числе при ошибке обработчика. */
+    public void forEachRow(Consumer<? super V> action) {
+        Objects.requireNonNull(action, "action");
+        try( DBIterResult<R,V> query = this ) {
+            query.execute().forEachRemaining(action);
+        }
     }
 
     /** Open a forward-only streaming iterator. */

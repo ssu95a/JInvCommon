@@ -1,6 +1,7 @@
 package ru.inversion.db;
 
 import org.junit.jupiter.api.Test;
+import ru.inversion.dataset.ParametersByName;
 import ru.inversion.tc.TaskContext;
 
 import javax.persistence.Column;
@@ -28,6 +29,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,20 +80,55 @@ public class DBResultTest {
         JdbcStub jdbc = new JdbcStub(
                 Collections.singletonList(new Object[] {42L}));
 
-        Optional<Long> value =
-                new DBSingleResult<QueryHolder,Long>(
-                        taskContext(jdbc.connection()), Long.class)
-                        .sql("SELECT VALUE FROM T "
-                                + "WHERE ID=:id AND STATE='A'")
-                        .set("id", 7L)
-                        .execute();
+        Optional<Long> value = DBSingleResult.query(taskContext(jdbc.connection()),
+                "SELECT VALUE FROM T WHERE ID=:id AND STATE='A'", Long.class)
+                .set("id", 7L)
+                .execute();
 
         assertEquals(Optional.of(42L), value);
         assertEquals(
                 "SELECT VALUE FROM T WHERE ID=? AND STATE=?",
                 jdbc.sql);
-        assertEquals(Arrays.asList(7L, "A"), jdbc.boundValues);
+        assertEquals(Arrays.asList(7, "A"), jdbc.boundValues);
         assertEquals(1, jdbc.maxRows);
+        assertTrue(jdbc.resultSetClosed);
+        assertTrue(jdbc.statementClosed);
+        assertFalse(jdbc.connectionClosed);
+    }
+
+    @Test
+    void predicateAndOrderApplyToResultOfUnion() throws Exception {
+        JdbcStub jdbc = new JdbcStub(
+                Collections.singletonList(new Object[] {42L}));
+
+        Optional<Long> value = new DBSingleResult<>(
+                taskContext(jdbc.connection()), Long.class)
+                .sql("SELECT ID FROM T WHERE OWNER=:owner UNION ALL "
+                        + "SELECT ID FROM ARCHIVE WHERE OWNER=:owner")
+                .where("ID>:min")
+                .orderBy("ID DESC")
+                .set("owner", "SCOTT")
+                .set("min", 5L)
+                .execute();
+
+        assertEquals(Optional.of(42L), value);
+        assertTrue(jdbc.sql.contains(") qrslt WHERE"), jdbc.sql);
+        assertTrue(jdbc.sql.contains("ORDER BY ID DESC"), jdbc.sql);
+        assertEquals(Arrays.asList("SCOTT", "SCOTT", 5), jdbc.boundValues);
+    }
+
+    @Test
+    void singleDoesNotPublishResultWhenClosingFails() throws Exception {
+        JdbcStub jdbc = new JdbcStub(
+                Collections.singletonList(new Object[] {42L}));
+        jdbc.statementCloseFailure = new SQLException("statement close failed");
+        DBSingleResult<Object,Long> query = new DBSingleResult<>(
+                taskContext(jdbc.connection()), Long.class).sql("SELECT VALUE FROM T");
+
+        JInvDbException failure = assertThrows(JInvDbException.class, query::execute);
+
+        assertEquals(jdbc.statementCloseFailure, failure.getCause());
+        assertEquals(Optional.empty(), query.getLastResult());
         assertTrue(jdbc.resultSetClosed);
         assertTrue(jdbc.statementClosed);
         assertFalse(jdbc.connectionClosed);
@@ -118,7 +155,7 @@ public class DBResultTest {
         assertTrue(jdbc.sql.contains(" FROM TEST_ROW"), jdbc.sql);
         assertTrue(jdbc.sql.contains("WHERE ((ID=?"), jdbc.sql);
         assertTrue(jdbc.sql.contains("ORDER BY ID DESC"), jdbc.sql);
-        assertEquals(Collections.singletonList(10L), jdbc.boundValues);
+        assertEquals(Collections.singletonList(10), jdbc.boundValues);
     }
 
     @Test
@@ -181,7 +218,7 @@ public class DBResultTest {
     }
 
     @Test
-    void explicitNullIsBoundAsAParameterValue() throws Exception {
+    void explicitNullOverridesFallbackParameter() throws Exception {
         JdbcStub jdbc = new JdbcStub(
                 Collections.singletonList(new Object[] {1L}));
 
@@ -189,6 +226,7 @@ public class DBResultTest {
                 new DBSingleResult<Object,Long>(
                         taskContext(jdbc.connection()), Long.class)
                         .sql("SELECT VALUE FROM T WHERE OWNER=:owner")
+                        .parameters((ParametersByName) name -> "SCOTT")
                         .set("owner", null)
                         .execute();
 
@@ -220,6 +258,30 @@ public class DBResultTest {
         assertEquals(32, jdbc.fetchSize);
         assertTrue(jdbc.resultSetClosed);
         assertTrue(jdbc.statementClosed);
+    }
+
+    @Test
+    void forEachRowClosesWhenConsumerFailsAndPreservesOriginalFailure() throws Exception {
+        JdbcStub jdbc = new JdbcStub(Arrays.asList(
+                new Object[] {1L}, new Object[] {2L}));
+        jdbc.statementCloseFailure = new SQLException("statement close failed");
+        RuntimeException consumerFailure = new IllegalStateException("consumer failed");
+        List<Long> visited = new ArrayList<>();
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () ->
+                DBIterResult.query(taskContext(jdbc.connection()), "SELECT VALUE FROM T", Long.class)
+                        .forEachRow(value -> {
+                            visited.add(value);
+                            throw consumerFailure;
+                        }));
+
+        assertSame(consumerFailure, failure);
+        assertEquals(Collections.singletonList(1L), visited);
+        assertEquals(1, jdbc.resultSetCloseCount);
+        assertEquals(1, jdbc.statementCloseCount);
+        assertFalse(jdbc.connectionClosed);
+        assertEquals(1, failure.getSuppressed().length);
+        assertSame(jdbc.statementCloseFailure, failure.getSuppressed()[0].getCause());
     }
 
     @Test
@@ -321,6 +383,7 @@ public class DBResultTest {
         private boolean connectionClosed;
         private int resultSetCloseCount;
         private int statementCloseCount;
+        private SQLException statementCloseFailure;
 
         private Connection connection;
 
@@ -386,6 +449,8 @@ public class DBResultTest {
                             case "close":
                                 statementClosed = true;
                                 statementCloseCount++;
+                                if( statementCloseFailure != null )
+                                    throw statementCloseFailure;
                                 return null;
                             case "isClosed":
                                 return statementClosed;
