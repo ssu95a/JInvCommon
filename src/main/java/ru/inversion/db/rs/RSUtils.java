@@ -29,66 +29,66 @@ import java.util.stream.Collectors;
 /**
  * Класс предоставляющий набор методов по реализации OO обертки Iterator вокруг JDBC ResultSet.
  * <p>
- * 
+ *
  * @author sulimoff
  */
 public class RSUtils {
-    
-    /** 
+
+    /**
      * Имплементация Iterator вокруг ResultSet.
      * <P>
      * (for internal use only)
      */
     private static class RSIterator<P> implements Iterator<P> {
-        
+
         private final IRowMapper<P>  rsMapper;
         private       ResultSet   rs;
         private int   rowCounter = 0;
-        
-        /** */        
+
+        /** */
         public RSIterator( ResultSet rs, IRowMapper<P> rsMapper ) {
             this.rs       = rs;
             this.rsMapper = rsMapper;
         }
-        
+
         /** */
         @Override
         public boolean hasNext( ) {
             return rs != null;
         }
-        
+
         /** */
         @Override
         public P next( ) {
 
             if( !hasNext() )
                 throw new NoSuchElementException();
-            
+
             P row = null;
-			
+
 			try {
-				
+
 				row = rsMapper.mapRow( rs, rowCounter++ );
-                
+
 				if( !rs.next() ) {
 					rs.close();
                     rs = null;
 				}
-				
+
 			} catch( SQLException ex) {
 				throw new RSException( Tags.PRODUCT_LABEL + "Error while getting records from ResultSet", ex);
 			}
 			return row;
         }
     }
-    
-    /** 
+
+    /**
      * impl
      */
     private static <P> Iterator<P> createIterator( ResultSet rs, IRowMapper<P> rsMapper, Class<P> entityClass ) {
-        
+
         try {
-            
+
             if( rs == null || rs.isClosed() )
                 return Collections.emptyIterator( );
 
@@ -110,7 +110,7 @@ public class RSUtils {
         }
         return null;
     }
-    
+
     /**
      * Создает Iterator вокруг переданного ResultSet.
      * <P>
@@ -121,20 +121,20 @@ public class RSUtils {
      *          ResultSet из которого необходимо сделать преобразование,
      *          если передан {@code null} то возвращается пустой Iterator
      * @param entityClass
-     *          Класс в который нужно преобразовать записи из ResultSet 
-     * @return  
+     *          Класс в который нужно преобразовать записи из ResultSet
+     * @return
      *          Созданный Iterator
-     * 
-     * @throws NullPointerException 
+     *
+     * @throws NullPointerException
      *          если entityClass {@code null}
-     * 
+     *
      * @see ResultSet
      * @see Iterator
      */
     public static <P> Iterator<P> createIterator( ResultSet rs, Class<P> entityClass ) {
         return createIterator( rs, null, entityClass );
     }
-    
+
     /**
      * Создает Iterator вокруг переданного ResultSet.
      * <P>
@@ -146,12 +146,12 @@ public class RSUtils {
      * @param rsMapper
      *          Объект {@link IRowMapper} который осуществляет преобразование между ResultSet и pojo.
      *          Не должен быть {@code null}
-     * @return  
+     * @return
      *          Созданный Iterator
-     * 
-     * @throws NullPointerException 
+     *
+     * @throws NullPointerException
      *          если rsMapper {@code null}
-     * 
+     *
      * @see ResultSet
      * @see Iterator
      * @see IRowMapper
@@ -168,17 +168,17 @@ public class RSUtils {
      * @param rs
      *          ResultSet из которого необходимо сделать преобразование,
      * @param entityClass
-     *          Класс в который нужно преобразовать записи из ResultSet 
-     * @return  
+     *          Класс в который нужно преобразовать записи из ResultSet
+     * @return
      *          Созданный Iterable
-     * 
+     *
      * @see ResultSet
      * @see Iterable
      */
     public static <P> Iterable<P> createIterable( ResultSet rs, Class<P> entityClass ) {
         return U.<P>iterable( createIterator( rs, null, entityClass ) );
     }
-    
+
     /**
      * Создает Iterable вокруг переданного ResultSet.
      * <P>
@@ -190,12 +190,12 @@ public class RSUtils {
      * @param rsMapper
      *          Объект {@link IRowMapper} который осуществляет преобразование между ResultSet и pojo.
      *          Не должен быть {@code null}
-     * @return  
+     * @return
      *          Созданный Iterable
-     * 
-     * @throws NullPointerException 
+     *
+     * @throws NullPointerException
      *          если rsMapper {@code null}
-     * 
+     *
      * @see ResultSet
      * @see Iterable
      * @see IRowMapper
@@ -212,17 +212,17 @@ public class RSUtils {
      * @param connection
      *          Соединение к БД в рамках которого нужно сделать выборку на основе {@code strSQL}
      * @param clazz
-     *          Java тип в который необходимо преобразовать запись из полученного на основе {@code strSQL ResultSet} 
+     *          Java тип в который необходимо преобразовать запись из полученного на основе {@code strSQL ResultSet}
      * @param strSQL
      *          Выражение SQL на основе которого нужно сделать выборку
      * @param parameters
      *          Параметры для strSQL, если необходимо
-     * @return  
+     * @return
      *          Созданный Iterable
-     * 
-     * @throws NullPointerException 
+     *
+     * @throws NullPointerException
      *          если rsMapper {@code null}
-     * 
+     *
      * @see Iterable
      * @see IParameters
      */
@@ -240,8 +240,7 @@ public class RSUtils {
         return null;
     }
 
-    private static <P> Iterable<P> createIterable(
-            Connection connection, Class<? extends P> clazz, PreparedSql sql, IParameters parameters ) throws DataSetException {
+    private static <P> Iterable<P> createIterable( Connection connection, Class<? extends P> clazz, PreparedSql sql, IParameters parameters ) throws DataSetException {
         JDBCDataReader<? extends P> dataReader = new JDBCDataReader<>( connection, sql, null, clazz, false );
         dataReader.executeQuery( parameters );
         return U.<P>iterable( (Iterator<P>)IDataReader.iterator( dataReader, 50 ));
@@ -256,17 +255,17 @@ public class RSUtils {
      *          Соединение к БД в рамках которого нужно сделать выборку на основе {@code strSQL}
      * @param rsMapper
      *          Объект {@link IRowMapper} который осуществляет преобразование между ResultSet и pojo.
-     *          Если будет предан {@code null} то вместо pojo будет возвращаться {@code Object[]} 
+     *          Если будет предан {@code null} то вместо pojo будет возвращаться {@code Object[]}
      * @param strSQL
      *          Выражение SQL на основе которого нужно сделать выборку
      * @param parameters
      *          Параметры для strSQL, если необходимо
-     * @return  
+     * @return
      *          Созданный Iterable
-     * 
+     *
      * @throws RSException
      *          если в процессе были ошибки
-     * 
+     *
      * @see Iterable
      * @see IParameters
      */
@@ -294,7 +293,7 @@ public class RSUtils {
     public static <P> Iterable<P> createIterable( Connection connection, Class entityClass, IParameters parameters ) {
         return createIterable( connection, entityClass, null, null, parameters );
     }
-    
+
     /**
      * Создает Iterable из переданного аннотаций класса Entity.
      * <P>
@@ -309,12 +308,12 @@ public class RSUtils {
      *          параметры сортировки полученного множества
      * @param parameters
      *          Параметры для strSQL, если необходимо
-     * @return  
+     * @return
      *          Созданный Iterable
-     * 
+     *
      * @throws RSException
      *          если в процессе были ошибки
-     * 
+     *
      * @see Iterable
      * @see IParameters
      */
