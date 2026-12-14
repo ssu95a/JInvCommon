@@ -138,11 +138,13 @@ public final class SqlParameterizer {
                 continue;
             }
 
-            if( legacyClose < 0 && tilde(token))
+            // Лексер PostgreSQL читает слитное =~ как один токен. Здесь тильда открывает legacy-фрагмент.
+            boolean legacyAfterEquals = legacyClose < 0 && !oracle && symbol(token, "=~");
+            if( legacyClose < 0 && (legacyAfterEquals || tilde(token)) )
             {
                 int close = oracle
                         ? nextTilde(i + 1)
-                        : legacyOpening(i)
+                        : (legacyAfterEquals || legacyOpening(i))
                             ? nextLegacyClosingTilde(i + 1)
                             : -1;
 
@@ -151,9 +153,14 @@ public final class SqlParameterizer {
 
                 if( close >= 0 )
                 {
+                    if( legacyAfterEquals )
+                        sql.append('=');
                     legacyClose = close;
                     continue;
                 }
+
+                if( legacyAfterEquals )
+                    throw new IllegalArgumentException(Tags.PRODUCT_LABEL + "Unpaired PostgreSQL legacy ~ marker at offset " + (token.end() - 1));
             }
 
             if (!oracle && legacyConcatClose < 0 && symbol(token, "~||") )

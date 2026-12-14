@@ -252,6 +252,21 @@ public class SqlSelectPrepareTest {
         assertTrue(p.getSql(), p.getSql().contains("code ~ ?"));
         assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.NAMED, Parameter.Kind.LITERAL);
     }
+
+    @Test public void postgresLegacyEqualsTildeCoexistsWithRegexOperators() {
+        PreparedSql p = pg("select id from t where code=~coalesce(:code,'A')~ AND status=~'B'~"
+                + " AND (name~:pattern OR name~*:pattern OR name!~:pattern OR name!~*:pattern)").prepare();
+
+        assertEquals("select id from t where code=coalesce(?,'A') AND status='B'"
+                + " AND (name~? OR name~*? OR name!~? OR name!~*?)", p.getSql());
+        assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.NAMED, Parameter.Kind.NAMED,
+                Parameter.Kind.NAMED, Parameter.Kind.NAMED);
+    }
+
+    @Test public void postgresUnpairedLegacyEqualsTildeIsRejected() {
+        assertRejected(() -> pg("select id from t where code=~'A'").prepare());
+    }
+
     @Test public void postgresLegacyMarkerAroundJdbcParameterAfterComparisonIsRemoved() {
         PreparedSql p = pg(
                 "select * from (select 1 v) x where v > ~?~"

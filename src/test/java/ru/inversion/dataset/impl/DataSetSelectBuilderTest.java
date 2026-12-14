@@ -7,6 +7,7 @@ import ru.inversion.db.dialect.SqlDialectFactory;
 import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
 
+import java.time.LocalDate;
 import java.util.*;
 
 import static org.junit.Assert.*;
@@ -35,6 +36,19 @@ public class DataSetSelectBuilderTest {
         @Override public Object getParameter(int index){return params.getParameter(index);}
         @Override public boolean hasParameter(String name){return params.hasParameter(name);}
         @Override public boolean hasParameter(int index){return params.hasParameter(index);}
+    }
+
+    @Test public void postgresPredicateKeepsLegacyLiteralWithoutSpaceAfterEquals() {
+        DataSetSelectBuilder builder = DataSetSelectBuilder.forDataSet(
+                "SELECT crepname, id_rep, drepstart, drepend, creptype FROM F401N_REP", SqlDialectFactory.POSTGRES);
+        builder.addPredicate("creptype=~'401'~ AND :date2 BETWEEN NVL(drepstart,:date2) AND NVL(drepend,:date2)");
+        builder.orderBy("drepstart desc NULLS FIRST");
+
+        PreparedSql prepared = builder.prepare();
+        assertTrue(prepared.getSql(), prepared.getSql().contains(
+                "creptype='401' AND ? BETWEEN NVL(drepstart,?) AND NVL(drepend,?)"));
+        LocalDate date = LocalDate.of(2026, 1, 1);
+        assertEquals(Arrays.asList(date, date, date), builder.values(new Params().set("date2", date)));
     }
 
     @Test public void namedParameterOutsideExpressionsWithMultipleSourcesThrows() {
