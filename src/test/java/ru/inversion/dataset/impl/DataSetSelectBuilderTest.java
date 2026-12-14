@@ -3,6 +3,7 @@ package ru.inversion.dataset.impl;
 import org.junit.Test;
 import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.ISQLExpression;
+import ru.inversion.db.dialect.SqlDialect;
 import ru.inversion.db.dialect.SqlDialectFactory;
 import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
@@ -38,17 +39,19 @@ public class DataSetSelectBuilderTest {
         @Override public boolean hasParameter(int index){return params.hasParameter(index);}
     }
 
-    @Test public void postgresPredicateKeepsLegacyLiteralWithoutSpaceAfterEquals() {
-        DataSetSelectBuilder builder = DataSetSelectBuilder.forDataSet(
-                "SELECT crepname, id_rep, drepstart, drepend, creptype FROM F401N_REP", SqlDialectFactory.POSTGRES);
-        builder.addPredicate("creptype=~'401'~ AND :date2 BETWEEN NVL(drepstart,:date2) AND NVL(drepend,:date2)");
-        builder.orderBy("drepstart desc NULLS FIRST");
-
-        PreparedSql prepared = builder.prepare();
-        assertTrue(prepared.getSql(), prepared.getSql().contains(
-                "creptype='401' AND ? BETWEEN NVL(drepstart,?) AND NVL(drepend,?)"));
+    @Test public void predicateKeepsLegacyLiteralWithoutSpaceAfterEqualsInBothDialects() {
         LocalDate date = LocalDate.of(2026, 1, 1);
-        assertEquals(Arrays.asList(date, date, date), builder.values(new Params().set("date2", date)));
+        for (SqlDialect dialect : Arrays.asList(SqlDialectFactory.ORACLE, SqlDialectFactory.POSTGRES)) {
+            DataSetSelectBuilder builder = DataSetSelectBuilder.forDataSet(
+                    "SELECT crepname, id_rep, drepstart, drepend, creptype FROM F401N_REP", dialect);
+            builder.addPredicate("creptype=~'401'~ AND :date2 BETWEEN NVL(drepstart,:date2) AND NVL(drepend,:date2)");
+            builder.orderBy("drepstart desc NULLS FIRST");
+
+            PreparedSql prepared = builder.prepare();
+            assertTrue(prepared.getSql(), prepared.getSql().contains(
+                    "creptype='401' AND ? BETWEEN NVL(drepstart,?) AND NVL(drepend,?)"));
+            assertEquals(Arrays.asList(date, date, date), builder.values(new Params().set("date2", date)));
+        }
     }
 
     @Test public void namedParameterOutsideExpressionsWithMultipleSourcesThrows() {

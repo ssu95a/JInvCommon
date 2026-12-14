@@ -378,8 +378,7 @@ public final class SqlSelect {
             String sql = buildSql();
             preparedSql = SqlParameterizer.prepare(
                     sql,
-                    sql == source ? sourceTokens : scanner.scan(sql),
-                    scanner instanceof OracleSqlScanner
+                    sql == source ? sourceTokens : scanner.scan(sql)
             );
         }
         return preparedSql;
@@ -393,7 +392,7 @@ public final class SqlSelect {
     public PreparedSql prepare(IntPredicate localPredicate, boolean localOrderBy) {
         List<NamedSourceRange> namedSources = new ArrayList<>();
         String sql = renderSql(localPredicate, localOrderBy, namedSources, null);
-        return SqlParameterizer.prepare(sql, scanner.scan(sql), scanner instanceof OracleSqlScanner, namedSources);
+        return SqlParameterizer.prepare(sql, scanner.scan(sql), namedSources);
     }
 
     /** Готовит запрос с исходной сортировкой и запоминает её границы. */
@@ -404,8 +403,7 @@ public final class SqlSelect {
         OrderOffsets order = new OrderOffsets();
         List<NamedSourceRange> namedSources = new ArrayList<>();
         String sql = renderSql(localPredicate, false, namedSources, order);
-        PreparedSql prepared = SqlParameterizer.prepare(sql, scanner.scan(sql),
-                scanner instanceof OracleSqlScanner, namedSources, order);
+        PreparedSql prepared = SqlParameterizer.prepare(sql, scanner.scan(sql), namedSources, order);
         boolean reusable = order.reusable && order.sqlStart >= 0 && order.sqlEnd >= order.sqlStart;
         PreparedSql originalSort = reusable && order.sqlStart != order.sqlEnd
                 ? new PreparedSql(prepared.getSql().substring(order.sqlStart, order.sqlEnd),
@@ -487,7 +485,7 @@ public final class SqlSelect {
             List<NamedSourceRange> sources = sourceId == Parameter.GLOBAL_SOURCE
                     ? Collections.emptyList()
                     : Collections.singletonList(new NamedSourceRange(0, fragment.length(), sourceId));
-            return SqlParameterizer.prepare(fragment, tokens, scanner instanceof OracleSqlScanner, sources);
+            return SqlParameterizer.prepare(fragment, tokens, sources);
         }
     }
 
@@ -992,11 +990,8 @@ public final class SqlSelect {
     }
 
     private boolean legacyTilde(int index) {
-        if (index < 0 || index >= sourceTokens.size())
-            return false;
-        SqlScanner.Token token = sourceTokens.get(index);
-        return (token.kind() == SYMBOL || token.kind() == OPERATOR)
-                && token.end() == token.start() + 1 && source.charAt(token.start()) == '~';
+        return index >= 0 && index < sourceTokens.size()
+                && SqlParameterizer.legacyTilde(source, sourceTokens.get(index));
     }
 
     private static boolean symbol(String sql, SqlScanner.Token token, String value) {

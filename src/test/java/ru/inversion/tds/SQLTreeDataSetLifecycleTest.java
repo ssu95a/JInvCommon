@@ -158,22 +158,15 @@ class SQLTreeDataSetLifecycleTest {
     }
 
     @Test
-    void postgresRegexOperatorInOrderByReachesDialectParser() {
+    void postgresUnpairedTildeInOrderByIsRejected() {
         ExposedTreeDataSet<TableOnlyRow> ds =
                 new ExposedTreeDataSet<>(TableOnlyRow.class);
         ds.setNativeQueryName("tree.query");
         ds.setOrderBy("(CODE ~ :pattern) desc");
 
-        PreparedSql prepared = new SqlSelect(
-                ds.completeSql(),
-                SqlDialectFactory.POSTGRES
-        ).prepare();
-
-        assertTrue(prepared.getSql().contains("CODE ~ ?"));
-        assertEquals(
-                "pattern",
-                prepared.getParameters().get(0).getName()
-        );
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> new SqlSelect(ds.completeSql(), SqlDialectFactory.POSTGRES).prepare());
+        assertTrue(failure.getMessage().contains("Unpaired legacy ~ marker"));
     }
 
     @Test

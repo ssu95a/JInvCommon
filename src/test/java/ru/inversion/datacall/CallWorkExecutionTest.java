@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import ru.inversion.parser.statement.LangEnum;
+import ru.inversion.parser.statement.PrepareModeEnum;
 import ru.inversion.tc.TaskContext;
 
 import javax.json.Json;
@@ -41,6 +42,24 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CallWorkExecutionTest {
+
+    @Test
+    void legacyMarkersProtectLiteralAfterEqualsInBothDialects() {
+        for (LangEnum lang : Arrays.asList(LangEnum.PL_SQL, LangEnum.PL_pgSQL)) {
+            CallStatement statement = CallBuilder.NEW()
+                    .sql("select 1, 3 from t where id=~2~")
+                    .lang(lang)
+                    .replaceConstants(true)
+                    .build();
+            List<Object> literals = new ArrayList<>();
+
+            String sql = statement.prepareSql(PrepareModeEnum.QUERY, literals);
+
+            assertFalse(sql.contains("~"), sql);
+            assertTrue(sql.contains("id= 2"), sql);
+            assertEquals(Arrays.asList(1, 3), literals);
+        }
+    }
 
     @Test
     void repeatedExecutionReusesStatementAndKeepsSqlBindingOrder() {

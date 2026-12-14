@@ -23,51 +23,28 @@ public final class SqlParameterizer {
 
     private final String source;
     private final List<SqlScanner.Token> tokens;
-    private final boolean oracle;
 
-    private SqlParameterizer(
-            String source,
-            List<SqlScanner.Token> tokens,
-            boolean oracle
-    ) {
+    private SqlParameterizer(String source, List<SqlScanner.Token> tokens) {
         this.source = Checks.Require.object(source, "source");
         this.tokens = Checks.Require.object(tokens, "tokens");
-        this.oracle = oracle;
     }
 
     public static PreparedSql prepare(String source, SqlScanner scanner) {
-        Checks.Require.object( scanner, "scanner");
-        return prepare(
-            source,
-            scanner.scan(source),
-            scanner instanceof ru.inversion.dataset.parser.lexer.OracleSqlScanner
-        );
+        Checks.Require.object(scanner, "scanner");
+        return prepare(source, scanner.scan(source));
     }
 
-    static PreparedSql prepare (
-        String source,
-        List<SqlScanner.Token> tokens,
-        boolean oracle
-    )
-    {
-        return prepare(source, tokens, oracle, Collections.emptyList());
+    static PreparedSql prepare(String source, List<SqlScanner.Token> tokens) {
+        return prepare(source, tokens, Collections.emptyList());
     }
 
-
-    /** */
-    static PreparedSql prepare(
-        String source, List<SqlScanner.Token> tokens,
-        boolean oracle,
-        List<NamedSourceRange> namedSources
-    )
-    {
-        return prepare(source, tokens, oracle, namedSources, null);
+    static PreparedSql prepare(String source, List<SqlScanner.Token> tokens, List<NamedSourceRange> namedSources) {
+        return prepare(source, tokens, namedSources, null);
     }
 
-    /** */
-    static PreparedSql prepare(String source, List<SqlScanner.Token> tokens, boolean oracle,
+    static PreparedSql prepare(String source, List<SqlScanner.Token> tokens,
                                List<NamedSourceRange> namedSources, OrderOffsets order) {
-        return new SqlParameterizer(source, tokens, oracle).compile(namedSources, order);
+        return new SqlParameterizer(source, tokens).compile(namedSources, order);
     }
 
     /** Директивы и старые маркеры могут связывать параметризацию соседних фрагментов. */
@@ -77,11 +54,11 @@ public final class SqlParameterizer {
 
         return kind == PARAMETERIZE_ON
             || kind == PARAMETERIZE_OFF
-            || (
-                 ( kind == OPERATOR || kind == SYMBOL )
-                 &&
-                 ( source.charAt(token.start()) == '~' || source.charAt(token.end() - 1) == '~' )
-        );
+            || legacyTilde(source, token);
+    }
+
+    static boolean legacyTilde(String source, SqlScanner.Token token) {
+        return token.kind() == SYMBOL && source.charAt(token.start()) == '~';
     }
 
     /** */
@@ -93,8 +70,7 @@ public final class SqlParameterizer {
 
         boolean parameterize = true;
 
-        int legacyClose = -1;
-        int legacyConcatClose = -1;
+        int legacyStart = -1;
 
         int depth = 0;
         int typeDepth = -1;
@@ -124,55 +100,10 @@ public final class SqlParameterizer {
             else if (kind == PARAMETERIZE_ON)
                 parameterize = true;
 
-            if( i == legacyClose )
+            if( legacyTilde(source, token) )
             {
-                legacyClose = -1;
+                legacyStart = legacyStart < 0 ? token.start() : -1;
                 continue;
-            }
-
-            if( i == legacyConcatClose )
-            {
-                legacyConcatClose = -1;
-
-                sql.append("||");
-                continue;
-            }
-
-            // Лексер PostgreSQL читает слитное =~ как один токен. Здесь тильда открывает legacy-фрагмент.
-            boolean legacyAfterEquals = legacyClose < 0 && !oracle && symbol(token, "=~");
-            if( legacyClose < 0 && (legacyAfterEquals || tilde(token)) )
-            {
-                int close = oracle
-                        ? nextTilde(i + 1)
-                        : (legacyAfterEquals || legacyOpening(i))
-                            ? nextLegacyClosingTilde(i + 1)
-                            : -1;
-
-                if( oracle && close < 0 )
-                    throw new IllegalArgumentException(Tags.PRODUCT_LABEL + "Unpaired Oracle legacy ~ marker at offset " + token.start());
-
-                if( close >= 0 )
-                {
-                    if( legacyAfterEquals )
-                        sql.append('=');
-                    legacyClose = close;
-                    continue;
-                }
-
-                if( legacyAfterEquals )
-                    throw new IllegalArgumentException(Tags.PRODUCT_LABEL + "Unpaired PostgreSQL legacy ~ marker at offset " + (token.end() - 1));
-            }
-
-            if (!oracle && legacyConcatClose < 0 && symbol(token, "~||") )
-            {
-                int close = nextSymbol(i + 1, "||~");
-
-                if (close >= 0)
-                {
-                    legacyConcatClose = close;
-                    sql.append("||");
-                    continue;
-                }
             }
 
             if( symbol(token, ")") )
@@ -237,11 +168,8 @@ public final class SqlParameterizer {
 
                 case STRING:
                 case NUMBER:
-                    boolean legacyProtected =
-                            (legacyClose >= 0) != (legacyConcatClose >= 0);
-
                     if (parameterize
-                            && !legacyProtected
+                            && legacyStart < 0
                             && typeDepth < 0
                             && orderDepth < 0) {
                         Object value = literalValue(kind, token.text(source));
@@ -258,6 +186,9 @@ public final class SqlParameterizer {
                     sql.append(source, token.start(), token.end());
             }
         }
+
+        if (legacyStart >= 0)
+            throw new IllegalArgumentException(Tags.PRODUCT_LABEL + "Unpaired legacy ~ marker at offset " + legacyStart);
 
         if (depth != 0)
             throw new IllegalArgumentException("Unbalanced SQL parentheses");
@@ -432,88 +363,6 @@ public final class SqlParameterizer {
         return i >= 0
                 && i < tokens.size()
                 && keyword(tokens.get(i), expected);
-    }
-
-    /** */
-    private int nextTilde( int from )
-    {
-        for( int i = from; i < tokens.size(); i++ )
-        {
-            if( tilde(tokens.get(i)) )
-                return i;
-        }
-
-        return -1;
-    }
-
-    /** */
-    private int nextLegacyClosingTilde(int from) {
-        for (int i = from; i < tokens.size(); i++) {
-            if (tilde(tokens.get(i)) && legacyClosing(i))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private int nextSymbol(int from, String expected) {
-        for (int i = from; i < tokens.size(); i++) {
-            if (symbol(tokens.get(i), expected))
-                return i;
-        }
-
-        return -1;
-    }
-
-    /** */
-    private boolean tilde(SqlScanner.Token token) {
-        return symbol(token, "~");
-    }
-
-    private boolean legacyOpening(int i) {
-        if (i + 1 < tokens.size()
-                && tokens.get(i).end() == tokens.get(i + 1).start()
-                && keywordAt(i + 1, WHERE)) {
-            return true;
-        }
-
-        int previous = previousSignificant(i - 1);
-
-        if (previous < 0)
-            return true;
-
-        SqlScanner.Token token = tokens.get(previous);
-
-        return token.kind() == OPERATOR
-                || symbol(token, "(")
-                || symbol(token, ",")
-                || symbol(token, "=")
-                || keyword(token, BY)
-                || keyword(token, WHERE)
-                || keyword(token, AND)
-                || keyword(token, OR)
-                || keyword(token, SELECT)
-                || keyword(token, HAVING);
-    }
-
-    private boolean legacyClosing(int i) {
-        int next = nextSignificant(i + 1);
-
-        if (next == tokens.size())
-            return true;
-
-        SqlScanner.Token token = tokens.get(next);
-
-        return token.kind() == OPERATOR
-                || symbol(token, ")")
-                || symbol(token, ",")
-                || symbol(token, ";")
-                || in(
-                        keyword(token),
-                        AS, FROM, ASC, DESC, NULLS, COLLATE,
-                        LIMIT, OFFSET, FETCH,
-                        AND, OR, ORDER, GROUP, WHERE
-                );
     }
 
     /** */

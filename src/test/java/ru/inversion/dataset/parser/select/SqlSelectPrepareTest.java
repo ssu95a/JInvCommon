@@ -40,11 +40,7 @@ public class SqlSelectPrepareTest {
         String sql = "select ) (";
         PostgresSqlScanner scanner = new PostgresSqlScanner();
 
-        assertRejected(() -> SqlParameterizer.prepare(
-                sql,
-                scanner.scan(sql),
-                false
-        ));
+        assertRejected(() -> SqlParameterizer.prepare(sql, scanner));
     }
 
     @Test public void mixedParameterSourcesAndRepeatedNames() {
@@ -246,25 +242,24 @@ public class SqlSelectPrepareTest {
         assertParameterKinds(p, Parameter.Kind.LITERAL);
         assertEquals("A\\B", p.getParameters().get(0).getValue());
     }
-    @Test public void postgresRegexOperatorIsNotLegacyMarker() {
-        PreparedSql p = pg("select id from t where name ~ :pattern and code ~ :codePattern and id = 12").prepare();
-        assertTrue(p.getSql(), p.getSql().contains("name ~ ?"));
-        assertTrue(p.getSql(), p.getSql().contains("code ~ ?"));
-        assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.NAMED, Parameter.Kind.LITERAL);
+    @Test public void adjacentLegacyMarkersAreIdenticalInBothDialects() {
+        String source = "select id from t where code=~coalesce(:code,'A~')~ AND id>=~7~"
+                + " AND ~'B'~=status /* ~ */ AND x<>~9~";
+        for (SqlSelect select : Arrays.asList(pg(source), ora(source))) {
+            PreparedSql prepared = select.prepare();
+            assertEquals("select id from t where code=coalesce(?,'A~') AND id>=7"
+                    + " AND 'B'=status /* ~ */ AND x<>9", prepared.getSql());
+            assertParameterKinds(prepared, Parameter.Kind.NAMED);
+            assertEquals("code", prepared.getParameters().get(0).getName());
+        }
     }
 
-    @Test public void postgresLegacyEqualsTildeCoexistsWithRegexOperators() {
-        PreparedSql p = pg("select id from t where code=~coalesce(:code,'A')~ AND status=~'B'~"
-                + " AND (name~:pattern OR name~*:pattern OR name!~:pattern OR name!~*:pattern)").prepare();
-
-        assertEquals("select id from t where code=coalesce(?,'A') AND status='B'"
-                + " AND (name~? OR name~*? OR name!~? OR name!~*?)", p.getSql());
-        assertParameterKinds(p, Parameter.Kind.NAMED, Parameter.Kind.NAMED, Parameter.Kind.NAMED,
-                Parameter.Kind.NAMED, Parameter.Kind.NAMED);
-    }
-
-    @Test public void postgresUnpairedLegacyEqualsTildeIsRejected() {
-        assertRejected(() -> pg("select id from t where code=~'A'").prepare());
+    @Test public void postgresTildeOperatorsWithAnUnpairedMarkerAreRejected() {
+        for (String operator : Arrays.asList("~", "~*", "!~", "!~*", "=~", "~||")) {
+            String source = "select id from t where code " + operator + " :pattern";
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> pg(source).prepare());
+            assertTrue(source, error.getMessage().contains("Unpaired legacy ~ marker"));
+        }
     }
 
     @Test public void postgresLegacyMarkerAroundJdbcParameterAfterComparisonIsRemoved() {
@@ -288,30 +283,14 @@ public class SqlSelectPrepareTest {
     }
 
 
-    @Test public void postgresUnpairedLegacyConcatOperatorIsPreserved() {
-        PreparedSql p = pg(
-                "select a ~|| b from t where id=10"
-        ).prepare();
-
-        assertTrue(p.getSql(), p.getSql().contains("a ~|| b"));
-        assertTrue(p.getSql(), p.getSql().contains("where id=?"));
-        assertParameterKinds(p, Parameter.Kind.LITERAL);
-    }
-
-    @Test public void postgresLegacyConcatMarkersProtectInnerLiterals() {
-        PreparedSql p = pg(
-                "select ~||'A'||~ from t where id=10"
-        ).prepare();
-
-        assertEquals(
-                "select ||'A'|| from t where id=?",
-                p.getSql()
-        );
-        assertParameterKinds(p, Parameter.Kind.LITERAL);
-        assertEquals(
-                10,
-                p.getParameters().get(0).getValue()
-        );
+    @Test public void legacyConcatMarkersProtectInnerLiteralsInBothDialects() {
+        String source = "select a ~||'A'||~ b from t where id=10";
+        for (SqlSelect select : Arrays.asList(pg(source), ora(source))) {
+            PreparedSql p = select.prepare();
+            assertEquals("select a ||'A'|| b from t where id=?", p.getSql());
+            assertParameterKinds(p, Parameter.Kind.LITERAL);
+            assertEquals(10, p.getParameters().get(0).getValue());
+        }
     }
 
     @Test public void oracleUnpairedLegacyMarkerIsRejected() {

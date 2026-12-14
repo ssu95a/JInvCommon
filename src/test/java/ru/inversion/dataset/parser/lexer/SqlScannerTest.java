@@ -86,17 +86,17 @@ public class SqlScannerTest {
 
 
     @Test
-    public void postgresOperatorsPreserveLegacyConcatMarkers() {
-        String sql =
-                "select ~||name||~, value ~ :pattern, data ?? 'key' from t";
+    public void tildeIsAStandaloneSymbolInBothDialects() {
+        String sql = "select a~||'~'||~b from t where id>=~7~ and ~'A'~=code";
 
-        List<SqlScanner.Token> tokens = POSTGRES.scan(sql);
-
-        assertTrue(containsText(sql, tokens, OPERATOR, "~||"));
-        assertTrue(containsText(sql, tokens, OPERATOR, "||~"));
-        assertTrue(containsText(sql, tokens, OPERATOR, "~"));
-        assertTrue(containsText(sql, tokens, OPERATOR, "??"));
-        assertEquals(sql, recreate(sql, tokens));
+        for (SqlScanner scanner : Arrays.asList(ORACLE, POSTGRES)) {
+            List<SqlScanner.Token> tokens = scanner.scan(sql);
+            assertEquals(6, tokens.stream().filter(t -> t.kind() == SYMBOL && t.text(sql).equals("~")).count());
+            assertTrue(containsText(sql, tokens, OPERATOR, "||"));
+            assertTrue(containsText(sql, tokens, OPERATOR, ">="));
+            assertTrue(containsText(sql, tokens, OPERATOR, "="));
+            assertEquals(sql, recreate(sql, tokens));
+        }
     }
 
     @Test

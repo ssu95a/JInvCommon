@@ -18,11 +18,12 @@ import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.OPERATOR;
  */
 final class OperatorRecognizer implements TokenRecognizer {
 
-    private static final String PG_CHARS = "+-*/<>=~!@#%^&|`?";
+    // В обоих диалектах ~ выделяется отдельно как legacy-маркер.
+    private static final String PG_CHARS = "+-*/<>=!@#%^&|`?";
     // '%' is used by PL/SQL attributes such as cursor%ROWCOUNT and var%TYPE.
     private static final String ORACLE_SINGLE = "+-*/<>=%";
     private static final String[] ORACLE_DOUBLE = {
-            "<=", ">=", "<>", "!=", "^=", "~=", "||", "**", "=>"
+            "<=", ">=", "<>", "!=", "^=", "||", "**", "=>"
     };
 
     private final boolean postgres;

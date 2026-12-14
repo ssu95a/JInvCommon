@@ -45,13 +45,13 @@ public class XXIDsDaoFilterTest {
     }
 
     @Test
-    public void preservesPostgresRegexOperatorAndLegacyTildeMarkersForSqlPipeline() {
+    public void preservesLegacyTildeMarkersForSqlPipeline() {
         Map<String,Object> parameters = Collections.<String,Object>singletonMap("p1", "AX.*");
 
         assertEquals(
-                "code ~  'AX.*'  and ~AND (flag = 1)~",
+                "code=~ 'AX.*' ~ and ~(flag = 1)~",
                 XXIDsDao.renderStoredFilter(
-                        "code ~ :p1 and ~AND (flag = 1)~",
+                        "code=~:p1~ and ~(flag = 1)~",
                         parameters,
                         SqlDialectFactory.POSTGRES)
         );
