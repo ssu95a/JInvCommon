@@ -298,11 +298,11 @@ public class PGAnonymousSqlCall implements IDataCall {
     }
 
     /** */
-    private static String pgType( ParameterMetadata<?> parameter, Object value )
+    private String pgType( ParameterMetadata<?> parameter, Object value )
     {
         Integer declared = parameter.getSQLType();
         if (PGAnonymousSqlValues.isNativeStructured(declared))
-            return PGAnonymousSqlValues.nativeType(parameter);
+            return PGAnonymousSqlValues.nativeType(tc, parameter);
         if (PGAnonymousSqlValues.isJsonDocument(declared))
             return "varchar";
 

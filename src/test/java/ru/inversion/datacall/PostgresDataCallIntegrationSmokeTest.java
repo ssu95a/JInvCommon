@@ -68,6 +68,26 @@ class PostgresDataCallIntegrationSmokeTest {
     }
 
     @Test
+    void directLegacyVarcharArrayAliasAcceptsFlatInput() throws Exception {
+        withContext(true, tc -> {
+            try (Statement statement = tc.getConnection().createStatement()) {
+                statement.execute("CREATE DOMAIN pg_temp.t_tab_varchar2_2000 AS varchar(2000)[]");
+            }
+
+            CallStatement block = CallBuilder.NEW().lang(LangEnum.PL_pgSQL)
+                    .sql("BEGIN :column := array_append(:column, 'BS3'); END;")
+                    .parameter(INOUT, "column", Types.ARRAY, "T_TAB_VARCHAR2_2000", String.class, null, true)
+                    .build();
+
+            try (IDataCall call = new PGAnonymousSqlCall(tc, block, null, "legacy_array")) {
+                call.setParameter("column", Collections.singletonList("BS2"));
+                call.execute();
+                assertEquals(Arrays.asList("BS2", "BS3"), call.getParameter("column"));
+            }
+        });
+    }
+
+    @Test
     void directStructuredValuesAndIsoDates() throws Exception {
         withContext(true, tc -> {
             Connection connection = tc.getConnection();

@@ -75,7 +75,7 @@ final class PGAnonymousSqlValues {
     }
 
     /** */
-    static String nativeType(ParameterMetadata<?> parameter)
+    static String nativeType(TaskContext tc, ParameterMetadata<?> parameter)
     {
         String type = parameter.getElementType();
 
@@ -86,16 +86,24 @@ final class PGAnonymousSqlValues {
             String name = arraySuffix ? type.substring(0, type.length() - 2) : type;
 
             if( TYPE_NAME.matcher(name).matches() )
-                return parameter.getSQLType() == Types.ARRAY ? arrayType(type) : type;
+                return parameter.getSQLType() == Types.ARRAY ? arrayType(tc, type) : type;
         }
         throw new CallException(Tags.PRODUCT_LABEL + "Invalid PostgreSQL type name for parameter " + parameter.getIdentifier() + ": " + type);
     }
 
     /** */
-    private static String arrayType(String type)
+    private static String arrayType(TaskContext tc, String type)
     {
+        if( type.endsWith("[]") )
+            return type;
+
+        // Старые имена коллекций уже обозначают массивы.
+        String mapped = tc.dialect().elementType(type);
+        if( !type.equalsIgnoreCase(mapped) )
+            return mapped;
+
         String name = type.substring(type.lastIndexOf('.') + 1);
-        return type.endsWith("[]") || name.startsWith("_") || name.startsWith("\"_") ? type : type + "[]";
+        return name.startsWith("_") || name.startsWith("\"_") ? type : type + "[]";
     }
 
     // Метаданные STRUCT ожидают фактические имена схемы и типа из каталога.
@@ -184,7 +192,7 @@ final class PGAnonymousSqlValues {
     }
 
     private static String arrayStructType(TaskContext tc, String elementType) {
-        String type = arrayType(elementType);
+        String type = arrayType(tc, elementType);
         ArrayMetaData metadata = ArrayMetaData.get(tc, type.endsWith("[]") ? type : metadataType(type));
         return metadata.getBaseType() == Types.STRUCT ? metadata.getBaseTypeName() : null;
     }
