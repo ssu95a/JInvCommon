@@ -65,6 +65,22 @@ class RawParameterMetadata implements ParameterMetadata<Object>{
         this.logValue = logValue;
     }
 
+    private RawParameterMetadata(ParameterMetadata<?> parameter) {
+        identifier = parameter.getIdentifier();
+        sqlType = parameter.getSQLType();
+        mode = ParameterMode.INOUT;
+        defaultValue = parameter.getDefaultValue();
+        javaType = parameter.getParameterType();
+        rawElementType = parameter.getElementType();
+        logValue = parameter.isLogValue();
+        isReturnValue = parameter.isReturnValue();
+        declared = !(parameter instanceof RawParameterMetadata) || ((RawParameterMetadata)parameter).isDeclared();
+    }
+
+    static ParameterMetadata<?> asInOut(ParameterMetadata<?> parameter) {
+        return parameter.getMode() == ParameterMode.INOUT ? parameter : new RawParameterMetadata(parameter);
+    }
+
     /** */
     static private Class getJavaType( int sqlType ) {
 

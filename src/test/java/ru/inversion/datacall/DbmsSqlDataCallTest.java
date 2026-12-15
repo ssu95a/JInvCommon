@@ -9,11 +9,39 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static javax.persistence.ParameterMode.IN;
 import static javax.persistence.ParameterMode.INOUT;
 import static javax.persistence.ParameterMode.OUT;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DbmsSqlDataCallTest {
+
+    @Test
+    void builderExposesAllBlockParametersAsInOut() {
+        CallStatement statement = CallBuilder.NEW()
+                .sql("begin :total := :total + ?; :o1 := :total; end;")
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("total").mode(IN).sqlType(Types.BIGINT).build())
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("o1").mode(OUT).sqlType(Types.VARCHAR).isReturnValue(true).build())
+                .build();
+
+        try (IDataCall call = SQLCallBuilder.NEW(null).runByDbmsSql(true)
+                .callStatement(ignored -> statement).build()) {
+            assertEquals(INOUT, call.getParameterMetadata("total").getMode());
+            assertEquals(INOUT, call.getParameterMetadata("o1").getMode());
+            assertEquals(INOUT, call.getParameterMetadata(0).getMode());
+            assertEquals(Integer.valueOf(Types.BIGINT), call.getParameterMetadata("total").getSQLType());
+            assertEquals(Long.class, call.getParameterMetadata("total").getParameterType());
+            assertTrue(call.getParameterMetadata("o1").isReturnValue());
+            assertDoesNotThrow(() -> call.setValueListener("total", (id, value) -> {}));
+            assertDoesNotThrow(() -> call.setValueListener(0, (id, value) -> {}));
+        }
+
+        assertEquals(IN, statement.getParameter("total").getMode());
+        assertEquals(OUT, statement.getParameter("o1").getMode());
+        assertEquals(IN, statement.getParameter(0).getMode());
+    }
 
     private static CallStatement statement() {
         return CallBuilder.NEW()

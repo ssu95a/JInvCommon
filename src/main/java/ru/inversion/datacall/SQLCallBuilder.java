@@ -395,7 +395,7 @@ public class SQLCallBuilder {
         return loader.parse( tc.dialect() );
     }
 
-    /** Адаптер IDataCall для выполнения через Oracle DBMS_SQL. */
+    /** Выполняет блок через Oracle DBMS_SQL с параметрами в режиме INOUT. */
     static class DbmsSqlDataCall implements IDataCall {
 
         private DbmsSqlWork work;
@@ -417,10 +417,10 @@ public class SQLCallBuilder {
             IParameters callBackParameters,
             String name
         ) throws CallException {
-            this.callStatement = callStatement;
+            this.callStatement = callStatement.mapParameters(RawParameterMetadata::asInOut);
             this.values = new ParametersValues(callBackParameters);
             this.name = name;
-            this.work = new DbmsSqlWork(tc, callStatement, values);
+            this.work = new DbmsSqlWork(tc, this.callStatement, values);
         }
 
         /** Позволяет проверять контракт адаптера без подключения к Oracle. */

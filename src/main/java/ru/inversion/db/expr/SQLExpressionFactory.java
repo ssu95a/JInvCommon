@@ -467,12 +467,13 @@ import java.util.function.UnaryOperator;
             }
 
             final TaskContext tc = TCStorage.INSTANCE().getByConnection(connection);
+            final boolean oracle = tc.isOracle();
 
             if( url == null )
             {
                 StringBuilder sb = new StringBuilder( exprText.length() + 150 );
                 sb.append("<sql_expr_list>\n<expression name=").append('"').append(CUSTOM_FPZ_EXPR).append('"')
-                  .append(" lang = \"" + ( tc.isOracle() ? "PL/SQL" : "PL/pgSQL" ) + "\">\n<script><![CDATA[\n")
+                  .append(" lang = \"" + ( oracle ? "PL/SQL" : "PL/pgSQL" ) + "\">\n<script><![CDATA[\n")
                   .append(exprText)
                   .append("]]>\n</script>").append("</expression></sql_expr_list>");
 
@@ -483,12 +484,22 @@ import java.util.function.UnaryOperator;
                 .callBackParameters(parameters)
                 .url(url)
                 .name(CUSTOM_FPZ_EXPR)
-            .runByDbmsSql( tc.isOracle() );
+            .runByDbmsSql( oracle );
 
             if( tc.isPostgreSql() )
                 executePostgresText(builder, parameters);
-            else
-                builder.build().execute();
+            else {
+                try( IDataCall call = builder.build() ) {
+                    if( oracle && parameters != null && parameters != IParameters.EMPTY )
+                        call.setValueListener((id, value) -> {
+                            if( id instanceof Integer )
+                                parameters.setParameter((Integer)id, value);
+                            else
+                                parameters.setParameter((String)id, value);
+                        });
+                    call.execute();
+                }
+            }
         }
         catch( Throwable th ) {
             throw new SQLExpressionException( Tags.PRODUCT_LABEL + "Error on execute text PL/SQL expression", th );

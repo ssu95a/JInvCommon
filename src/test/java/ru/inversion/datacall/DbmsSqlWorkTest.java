@@ -170,6 +170,39 @@ class DbmsSqlWorkTest {
     }
 
     @Test
+    void inOutModesReturnEveryBindThroughTheDataCallListener() {
+        CallStatement statement = CallBuilder.NEW()
+                .sql("begin :amount := :amount + ?; :o1 := :amount; end;")
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("amount").mode(IN).sqlType(Types.INTEGER).build())
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("o1").mode(OUT).sqlType(Types.VARCHAR).isReturnValue(true).build())
+                .build().mapParameters(RawParameterMetadata::asInOut);
+        ParametersValues values = new ParametersValues();
+        FakeLauncher launcher = new FakeLauncher();
+        launcher.resultCode = 0;
+        launcher.outs = Arrays.asList("12", null, "done");
+        DbmsSqlWork work = new DbmsSqlWork(statement, values, launcher);
+        Map<Object, Object> outputs = new HashMap<>();
+
+        try (IDataCall call = new SQLCallBuilder.DbmsSqlDataCall(work, statement, values, "oracle")) {
+            call.setParameter("amount", 7);
+            call.setParameter(0, "5");
+            call.setParameter("o1", "previous");
+            call.setValueListener(outputs::put);
+            call.execute();
+
+            assertEquals(Arrays.asList("7", "5", "previous"), launcher.bound.get("vals"));
+            assertEquals(3, outputs.size());
+            assertEquals(12, outputs.get("amount"));
+            assertTrue(outputs.containsKey(0));
+            assertNull(outputs.get(0));
+            assertEquals("done", outputs.get("o1"));
+            assertEquals("done", call.getReturnValue());
+        }
+    }
+
+    @Test
     void mixedOutputsAreConvertedBeforeAnyParameterIsUpdated() {
         CallStatement statement = CallBuilder.NEW()
                 .sql("begin :total := ?; ? := :total; end;")
