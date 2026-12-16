@@ -9,6 +9,7 @@ import ru.inversion.meta.impl.StructMetaData;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.utils.IJsonable;
 import ru.inversion.utils.Tags;
+import ru.inversion.utils.converter.JsonTemporalText;
 import ru.inversion.utils.converter.TypeConverter;
 
 import javax.json.JsonArray;
@@ -45,10 +46,6 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import static java.time.format.DateTimeFormatter.ISO_DATE_TIME;
-import static java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
-import static java.time.format.DateTimeFormatter.ISO_LOCAL_TIME;
-import static java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME;
-import static java.time.format.DateTimeFormatter.ISO_OFFSET_TIME;
 
 /** Преобразования значений на границе JSON и анонимного блока PostgreSQL. */
 final class PGAnonymousSqlValues {
@@ -378,32 +375,8 @@ final class PGAnonymousSqlValues {
     /** */
     static String scalarText(Object value, Integer sqlType)
     {
-        if( value instanceof Date
-            && !(value instanceof java.sql.Date || value instanceof java.sql.Time)
-            && Integer.valueOf(Types.TIMESTAMP_WITH_TIMEZONE).equals(sqlType)
-        )
-            return ((Date)value).toInstant().toString();
-
-        if( value instanceof Timestamp )
-            return ISO_LOCAL_DATE_TIME.format(((Timestamp)value).toLocalDateTime());
-
-        if( value instanceof java.sql.Time)
-            return ISO_LOCAL_TIME.format(((java.sql.Time)value).toLocalTime());
-
-        if( value instanceof java.sql.Date )
-            return ((java.sql.Date)value).toLocalDate().toString();
-
-        if (value instanceof Date)
-            return ISO_LOCAL_DATE_TIME.format(((Date)value).toInstant().atZone(ZoneId.systemDefault()));
-        if (value instanceof LocalDateTime)
-            return ISO_LOCAL_DATE_TIME.format((LocalDateTime)value);
-        if (value instanceof LocalTime)
-            return ISO_LOCAL_TIME.format((LocalTime)value);
-        if (value instanceof OffsetDateTime)
-            return ISO_OFFSET_DATE_TIME.format((OffsetDateTime)value);
-        if (value instanceof OffsetTime)
-            return ISO_OFFSET_TIME.format((OffsetTime)value);
-        return value.toString();
+        String temporal = JsonTemporalText.format(value, sqlType);
+        return temporal == null ? value.toString() : temporal;
     }
 
     /** Преобразует ISO-строки PostgreSQL без потери дробной части времени. */

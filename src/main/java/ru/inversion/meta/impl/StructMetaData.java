@@ -10,6 +10,7 @@ import ru.inversion.meta.IEntityProperty;
 import ru.inversion.tc.TCStorage;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.utils.*;
+import ru.inversion.utils.converter.JsonTemporalText;
 import ru.inversion.utils.converter.TypeConverter;
 
 import javax.json.Json;
@@ -24,8 +25,10 @@ import java.io.StringReader;
 import java.sql.Connection;
 import java.sql.ResultSetMetaData;
 import java.sql.Struct;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -206,6 +209,15 @@ public class StructMetaData {
     }
 
     public JsonObject toJson(Struct struct) {
+        return toJson(struct, false);
+    }
+
+    /** Сериализация STRUCT для передачи в параметре JSON_STRUCT. */
+    public JsonObject toJsonWithIsoDates(Struct struct) {
+        return toJson(struct, true);
+    }
+
+    private JsonObject toJson(Struct struct, boolean isoDates) {
 
         try {
 
@@ -227,8 +239,16 @@ public class StructMetaData {
 
                 if( value == null)
                     job.addNull(attr);
-                else
-                    job.add(attr, TypeConverter.convert( value, String.class) );
+                else {
+                    String temporal = null;
+                    if (isoDates) {
+                        int column = i + 1;
+                        int sqlType = value instanceof Date && "timestamptz".equals(metaData.getColumnTypeName(column))
+                                ? Types.TIMESTAMP_WITH_TIMEZONE : metaData.getColumnType(column);
+                        temporal = JsonTemporalText.format(value, sqlType);
+                    }
+                    job.add(attr, temporal == null ? TypeConverter.convert(value, String.class) : temporal);
+                }
             }
 
             // Если attributes короче metadata, недостающие поля явно устанавливаем в null.

@@ -7,16 +7,18 @@ import ru.inversion.dataset.IStructMapper;
 import ru.inversion.db.JInvDbException;
 import ru.inversion.db.rs.RSUtils;
 import ru.inversion.meta.EntityMetadataFactory;
+import ru.inversion.meta.IEntityProperty;
 import ru.inversion.meta.impl.ArrayMetaData;
 import ru.inversion.meta.impl.StructMetaData;
 import ru.inversion.property.Property;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.utils.*;
+import ru.inversion.utils.converter.JsonTemporalText;
 import ru.inversion.utils.converter.TypeConverter;
 
 import javax.json.Json;
 import javax.json.JsonArrayBuilder;
-import javax.json.JsonObject;
+import javax.json.JsonObjectBuilder;
 import javax.json.JsonWriter;
 import java.io.*;
 import java.nio.file.Files;
@@ -399,29 +401,27 @@ public class CallWork implements AutoCloseable {
     /**
      * pre: value is not null
      */
-    private <T> Object getJsonStructValue( ParameterMetadata<?> pm, T value ) throws CallException
+    private <T> String getJsonStructValue( ParameterMetadata<?> pm, T value ) throws CallException
     {
         if( pm.getElementType() != null )
-        {
-            final JsonObject jo = StructMetaData
-                .get( getTaskContext(), pm.getElementType() )
-                    .toJson( getStructValue(pm, value) );
+            return StructMetaData.get(getTaskContext(), pm.getElementType())
+                    .toJsonWithIsoDates(getStructValue(pm, value)).toString();
 
-            StringWriter sw = new StringWriter();
+        if( value instanceof IJsonable )
+            return ((IJsonable)value).toJson();
 
-            try( JsonWriter writer = Json.createWriter(sw) ) {
-                  writer.writeObject(jo);
+        JsonObjectBuilder json = Json.createObjectBuilder();
+        for( IEntityProperty<T, ?> property : getEntityMetaData((Class<T>)value.getClass()).getPropertiesMap().values() ) {
+            String name = property.getPropertyName();
+            Object field = property.invokeGetter(value);
+            if( field == null )
+                json.addNull(name);
+            else {
+                String temporal = JsonTemporalText.format(field, null);
+                json.add(name, temporal == null ? field.toString() : temporal);
             }
-
-            return sw.toString();
         }
-        else
-        {
-            if( value instanceof IJsonable )
-                return ((IJsonable)value).toJson();
-
-            return EntityMetadataFactory.getEntityMetaData( (Class< T >)value.getClass() ).getJSonMapper().toJson( value );
-        }
+        return json.build().toString();
     }
 
     /**

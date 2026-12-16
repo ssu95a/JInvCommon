@@ -23,7 +23,11 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLXML;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -498,6 +502,42 @@ class CallWorkExecutionTest {
     }
 
     @Test
+    void jsonStructBindsIsoDatesAndPreservesOtherFields() {
+        JdbcScenario jdbc = new JdbcScenario();
+        CallStatement statement = CallBuilder.NEW()
+                .sql("update test_table set payload=:payload")
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("payload").mode(IN).sqlType("JSON_STRUCT").build())
+                .build();
+
+        try (CallWork work = statement.createCallWork(taskContext(jdbc.connection()), null, true)) {
+            work.set("payload", new JsonDates()).execute();
+        }
+
+        String text = (String)jdbc.statements.get(0).boundValues.get(1);
+        try (JsonReader reader = Json.createReader(new StringReader(text))) {
+            JsonObject json = reader.readObject();
+            assertEquals("2026-12-16", json.getString("day"));
+            assertEquals("2026-12-16T14:25:00.123456", json.getString("stamp"));
+            assertEquals("2026-12-16T14:25:00", json.getString("local"));
+            assertEquals("2026-12-16T14:25:00+03:00", json.getString("offset"));
+            assertEquals("7", json.getString("count"));
+            assertEquals("16.12.2026", json.getString("note"));
+            assertTrue(json.isNull("missing"));
+        }
+    }
+
+    public static final class JsonDates {
+        public LocalDate getDay() { return LocalDate.of(2026, 12, 16); }
+        public Timestamp getStamp() { return Timestamp.valueOf("2026-12-16 14:25:00.123456"); }
+        public LocalDateTime getLocal() { return LocalDateTime.of(2026, 12, 16, 14, 25); }
+        public OffsetDateTime getOffset() { return OffsetDateTime.parse("2026-12-16T14:25:00+03:00"); }
+        public int getCount() { return 7; }
+        public String getNote() { return "16.12.2026"; }
+        public String getMissing() { return null; }
+    }
+
+    @Test
     void unusedDeclaredParameterIsNotEvaluated() {
         JdbcScenario jdbc = new JdbcScenario();
         CallStatement statement = CallBuilder.NEW()
@@ -729,10 +769,10 @@ class CallWorkExecutionTest {
         ) throws Throwable {
             switch( method.getName() ) {
                 case "setObject":
+                case "setString":
                     boundValues.put((Integer)args[0], args[1]);
                     return null;
                 case "setNull":
-                case "setString":
                 case "setBinaryStream":
                 case "setCharacterStream":
                 case "setBlob":
