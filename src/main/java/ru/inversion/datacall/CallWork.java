@@ -6,7 +6,6 @@ import ru.inversion.dataset.IParameters;
 import ru.inversion.dataset.IStructMapper;
 import ru.inversion.db.JInvDbException;
 import ru.inversion.db.rs.RSUtils;
-import ru.inversion.meta.EntityMetadataFactory;
 import ru.inversion.meta.IEntityProperty;
 import ru.inversion.meta.impl.ArrayMetaData;
 import ru.inversion.meta.impl.StructMetaData;
@@ -18,8 +17,8 @@ import ru.inversion.utils.converter.TypeConverter;
 
 import javax.json.Json;
 import javax.json.JsonArrayBuilder;
+import javax.json.JsonObject;
 import javax.json.JsonObjectBuilder;
-import javax.json.JsonWriter;
 import java.io.*;
 import java.nio.file.Files;
 import java.sql.*;
@@ -410,8 +409,14 @@ public class CallWork implements AutoCloseable {
         if( value instanceof IJsonable )
             return ((IJsonable)value).toJson();
 
+        return jsonObjectWithIsoDates(value, getEntityMetaData((Class<T>)value.getClass())
+                .getPropertiesMap().values()).toString();
+    }
+
+    private static <T> JsonObject jsonObjectWithIsoDates(T value, Collection<IEntityProperty<T, ?>> properties)
+    {
         JsonObjectBuilder json = Json.createObjectBuilder();
-        for( IEntityProperty<T, ?> property : getEntityMetaData((Class<T>)value.getClass()).getPropertiesMap().values() ) {
+        for( IEntityProperty<T, ?> property : properties ) {
             String name = property.getPropertyName();
             Object field = property.invokeGetter(value);
             if( field == null )
@@ -421,7 +426,7 @@ public class CallWork implements AutoCloseable {
                 json.add(name, temporal == null ? field.toString() : temporal);
             }
         }
-        return json.build().toString();
+        return json.build();
     }
 
     /**
@@ -434,9 +439,9 @@ public class CallWork implements AutoCloseable {
             if( pm.getElementType() == null && value instanceof IJsonable )
                 return ((IJsonable)value).toJson();
 
-            Collection col;
+            Collection<?> col;
             try {
-                col = (Collection)value;
+                col = (Collection<?>)value;
             }
             catch( ClassCastException e ) {
                 throw new IllegalStateException( Tags.PRODUCT_LABEL + "Для параметра типа JSON_ARRAY значение должно быть Collection<T>", e );
@@ -479,19 +484,20 @@ public class CallWork implements AutoCloseable {
             }
             else
             {
+                final JsonArrayBuilder builder = Json.createArrayBuilder();
                 if( o == null )
-                {
-                    final JsonArrayBuilder builder = Json.createArrayBuilder();
                     col.forEach( ignored -> builder.addNull() );
-
-                    final StringWriter sw = new StringWriter();
-                    try( JsonWriter writer = Json.createWriter(sw) ) {
-                        writer.writeArray(builder.build());
+                else {
+                    Collection<IEntityProperty<Object, ?>> properties = getEntityMetaData((Class<Object>)o.getClass())
+                            .getPropertiesMap().values();
+                    for( Object item : col ) {
+                        if( item == null )
+                            builder.addNull();
+                        else
+                            builder.add(jsonObjectWithIsoDates(item, properties));
                     }
-                    return sw.toString();
                 }
-
-                return EntityMetadataFactory.getEntityMetaData( o.getClass() ).getJSonMapper().toJsonArray( col );
+                return builder.build().toString();
             }
         }
         catch( Throwable th ) {
@@ -505,7 +511,7 @@ public class CallWork implements AutoCloseable {
         Throwable failure = null;
 
         try {
-            return metaData.toJson( getTaskContext(), array);
+            return metaData.toJsonWithIsoDates(getTaskContext(), array);
         }
         catch( RuntimeException | Error th ) {
             failure = th;

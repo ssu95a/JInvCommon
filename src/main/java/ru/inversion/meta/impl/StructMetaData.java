@@ -24,6 +24,7 @@ import javax.json.JsonValue;
 import java.io.StringReader;
 import java.sql.Connection;
 import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.sql.Struct;
 import java.sql.Types;
 import java.util.ArrayList;
@@ -212,7 +213,7 @@ public class StructMetaData {
         return toJson(struct, false);
     }
 
-    /** Сериализация STRUCT для передачи в параметре JSON_STRUCT. */
+    /** Сериализация STRUCT для передачи через JSON. */
     public JsonObject toJsonWithIsoDates(Struct struct) {
         return toJson(struct, true);
     }
@@ -222,95 +223,61 @@ public class StructMetaData {
         try {
 
             Objects.requireNonNull(struct, "'struct' is null");
-
-            final JsonObjectBuilder job = Json.createObjectBuilder();
-
-            final Object[] attributes = struct.getAttributes();
-
-            if( attributes == null )
-                throw new IllegalStateException( Tags.PRODUCT_LABEL + "Struct attributes is null for '" + getSQLTypeName() + "'" );
-
-            final int nSize = Math.min(metaData.getColumnCount(), attributes.length);
-
-            for( int i = 0; i < nSize; i++ )
-            {
-                Object value = attributes[i];
-                String attr = metaData.getColumnName(i + 1);
-
-                if( value == null)
-                    job.addNull(attr);
-                else {
-                    String temporal = null;
-                    if (isoDates) {
-                        int column = i + 1;
-                        int sqlType = value instanceof Date && "timestamptz".equals(metaData.getColumnTypeName(column))
-                                ? Types.TIMESTAMP_WITH_TIMEZONE : metaData.getColumnType(column);
-                        temporal = JsonTemporalText.format(value, sqlType);
-                    }
-                    job.add(attr, temporal == null ? TypeConverter.convert(value, String.class) : temporal);
-                }
-            }
-
-            // Если attributes короче metadata, недостающие поля явно устанавливаем в null.
-            for( int i = nSize; i < metaData.getColumnCount(); i++ )
-            {
-                job.addNull( metaData.getColumnName(i + 1) );
-            }
-
-            return job.build();
+            return toJsonObject(struct, metaData.getColumnCount(), isoDates);
         }
         catch (Throwable th) {
             throw new RuntimeException( Tags.PRODUCT_LABEL + "Error on make json from struct '" + getSQLTypeName() + "' object", th );
         }
     }
 
-    public JsonArrayBuilder toJson(Object[] array) {
+    private JsonObject toJsonObject(Struct struct, int columnCount, boolean isoDates) throws SQLException {
+        final Object[] attributes = struct.getAttributes();
 
+        if( attributes == null )
+            throw new IllegalStateException( Tags.PRODUCT_LABEL + "Struct attributes is null for '" + getSQLTypeName() + "'" );
+
+        final JsonObjectBuilder job = Json.createObjectBuilder();
+        for( int i = 0; i < columnCount; i++ )
+        {
+            Object value = i < attributes.length ? attributes[i] : null;
+            int column = i + 1;
+            String attr = metaData.getColumnName(column);
+
+            if( value == null )
+                job.addNull(attr);
+            else {
+                String temporal = null;
+                if (isoDates) {
+                    int sqlType = value instanceof Date && "timestamptz".equals(metaData.getColumnTypeName(column))
+                            ? Types.TIMESTAMP_WITH_TIMEZONE : metaData.getColumnType(column);
+                    temporal = JsonTemporalText.format(value, sqlType);
+                }
+                job.add(attr, temporal == null ? TypeConverter.convert(value, String.class) : temporal);
+            }
+        }
+        return job.build();
+    }
+
+    public JsonArrayBuilder toJson(Object[] array) {
+        return toJsonArray(array, false);
+    }
+
+    JsonArrayBuilder toJsonArrayWithIsoDates(Object[] array) {
+        return toJsonArray(array, true);
+    }
+
+    private JsonArrayBuilder toJsonArray(Object[] array, boolean isoDates) {
         try {
             Objects.requireNonNull(array, "'array' is null");
 
             final JsonArrayBuilder jab = Json.createArrayBuilder();
-            final int nSize = metaData.getColumnCount();
+            final int columnCount = metaData.getColumnCount();
 
             for (Object item : array) {
-
-                if (item == null) {
+                if (item == null)
                     jab.addNull();
-                    continue;
-                }
-
-                Struct struct = (Struct) item;
-                final Object[] attributes = struct.getAttributes();
-
-                if (attributes == null) {
-                    throw new IllegalStateException(
-                            Tags.PRODUCT_LABEL
-                                    + "Struct attributes is null for '"
-                                    + getSQLTypeName()
-                                    + "'"
-                    );
-                }
-
-                final JsonObjectBuilder job = Json.createObjectBuilder();
-
-                final int attrSize = Math.min(nSize, attributes.length);
-
-                for (int j = 0; j < attrSize; j++) {
-                    Object value = attributes[j];
-                    String attr = metaData.getColumnName(j + 1);
-
-                    if (value == null) {
-                        job.addNull(attr);
-                    } else {
-                        job.add(attr, TypeConverter.convert(value, String.class));
-                    }
-                }
-
-                for (int j = attrSize; j < nSize; j++) {
-                    job.addNull(metaData.getColumnName(j + 1));
-                }
-
-                jab.add(job.build());
+                else
+                    jab.add(toJsonObject((Struct)item, columnCount, isoDates));
             }
 
             return jab;

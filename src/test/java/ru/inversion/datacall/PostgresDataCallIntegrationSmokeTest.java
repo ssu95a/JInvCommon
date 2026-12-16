@@ -9,6 +9,7 @@ import ru.inversion.tc.TaskContext;
 import ru.inversion.utils.Jt2St;
 
 import javax.json.Json;
+import javax.json.JsonArray;
 import javax.json.JsonReader;
 import javax.persistence.Entity;
 import java.io.StringReader;
@@ -176,6 +177,48 @@ class PostgresDataCallIntegrationSmokeTest {
                 }
             }
         });
+    }
+
+    @Test
+    void jdbcJsonArrayBindsIsoDatesInStructsAndTimestamps() throws Exception {
+        withContext(true, tc -> {
+            try (Statement jdbc = tc.getConnection().createStatement()) {
+                jdbc.execute("CREATE TEMP TABLE jinv_json_array_payload (payload jsonb)");
+                String recordType = createRecordType(tc.getConnection());
+                LocalDateTime stamp = LocalDateTime.parse("2026-12-16T14:25:00.123456");
+
+                JsonArray structs = bindJsonArray(tc, jdbc, recordType + "[]", Arrays.asList(new Rec(7, stamp), null));
+                JsonArray times = bindJsonArray(tc, jdbc, "timestamp[]", Arrays.asList(Timestamp.valueOf(stamp), null));
+                Timestamp instant = Timestamp.from(OffsetDateTime.parse("2026-12-16T14:25:00.123456+03:00").toInstant());
+                JsonArray zonedTimes = bindJsonArray(tc, jdbc, "timestamptz[]", Collections.singletonList(instant));
+
+                assertEquals("2026-12-16T14:25:00.123456", structs.getJsonObject(0).getString("stamp"));
+                assertEquals("7", structs.getJsonObject(0).getString("n"));
+                assertTrue(structs.isNull(1));
+                assertEquals("2026-12-16T14:25:00.123456", times.getString(0));
+                assertTrue(times.isNull(1));
+                assertEquals("2026-12-16T11:25:00.123456Z", zonedTimes.getString(0));
+            }
+        });
+    }
+
+    private static JsonArray bindJsonArray(TaskContext tc, Statement jdbc, String elementType, List<?> values) throws SQLException {
+        CallStatement call = CallBuilder.NEW()
+                .sql("INSERT INTO jinv_json_array_payload VALUES (CAST(:payload AS jsonb))")
+                .parameter(IN, "payload", Jt2St.typeOf("JSON_ARRAY"), elementType, null, null, true)
+                .build();
+        try (CallWork work = call.createCallWork(tc, null)) {
+            work.set("payload", values).execute();
+        }
+        JsonArray json;
+        try (ResultSet rows = jdbc.executeQuery("SELECT payload FROM jinv_json_array_payload")) {
+            assertTrue(rows.next());
+            try (JsonReader reader = Json.createReader(new StringReader(rows.getString(1)))) {
+                json = reader.readArray();
+            }
+        }
+        jdbc.executeUpdate("DELETE FROM jinv_json_array_payload");
+        return json;
     }
 
     private static String createRecordType(Connection connection) throws SQLException {

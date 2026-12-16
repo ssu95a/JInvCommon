@@ -10,6 +10,7 @@ import ru.inversion.utils.Checks;
 import ru.inversion.utils.S;
 import ru.inversion.utils.Tags;
 import ru.inversion.utils.U;
+import ru.inversion.utils.converter.JsonTemporalText;
 import ru.inversion.utils.converter.TypeConverter;
 
 import javax.json.*;
@@ -123,26 +124,36 @@ public class ArrayMetaData {
 
     /** */
     public String toJson(TaskContext tc, Array array) {
+        return toJson(tc, array, false);
+    }
+
+    /** Сериализация ARRAY для передачи в параметре JSON_ARRAY. */
+    public String toJsonWithIsoDates(TaskContext tc, Array array) {
+        return toJson(tc, array, true);
+    }
+
+    private String toJson(TaskContext tc, Array array, boolean isoDates) {
 
         try {
             Objects.requireNonNull(array, "'array' is null");
 
             final JsonArrayBuilder jab;
+            final Object[] values = (Object[])array.getArray();
 
             if (getBaseType() == Types.STRUCT) {
-                jab = StructMetaData
-                        .get(tc, getBaseTypeName())
-                        .toJson((Object[]) array.getArray());
+                final StructMetaData metadata = StructMetaData.get(tc, getBaseTypeName());
+                jab = isoDates ? metadata.toJsonArrayWithIsoDates(values) : metadata.toJson(values);
             } else {
-                final Object[] v = (Object[]) array.getArray();
-
                 jab = Json.createArrayBuilder();
+                final int sqlType = "timestamptz".equals(baseTypeName) || "pg_catalog.timestamptz".equals(baseTypeName)
+                        ? Types.TIMESTAMP_WITH_TIMEZONE : baseType;
 
-                for (Object item : v) {
+                for (Object item : values) {
                     if (item == null) {
                         jab.addNull();
                     } else {
-                        jab.add(TypeConverter.convert(item, String.class));
+                        String temporal = isoDates ? JsonTemporalText.format(item, sqlType) : null;
+                        jab.add(temporal == null ? TypeConverter.convert(item, String.class) : temporal);
                     }
                 }
             }

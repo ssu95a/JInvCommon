@@ -8,6 +8,7 @@ import ru.inversion.parser.statement.PrepareModeEnum;
 import ru.inversion.tc.TaskContext;
 
 import javax.json.Json;
+import javax.json.JsonArray;
 import javax.json.JsonObject;
 import javax.json.JsonReader;
 import java.io.StringReader;
@@ -524,6 +525,30 @@ class CallWorkExecutionTest {
             assertEquals("7", json.getString("count"));
             assertEquals("16.12.2026", json.getString("note"));
             assertTrue(json.isNull("missing"));
+        }
+    }
+
+    @Test
+    void jsonArrayBindsIsoDatesInPojoItems() {
+        JdbcScenario jdbc = new JdbcScenario();
+        CallStatement statement = CallBuilder.NEW()
+                .sql("update test_table set payload=:payload")
+                .putParameter(new ParameterMetadataBuilder()
+                        .name("payload").mode(IN).sqlType("JSON_ARRAY").build())
+                .build();
+
+        try (CallWork work = statement.createCallWork(taskContext(jdbc.connection()), null, true)) {
+            work.set("payload", Arrays.asList(null, new JsonDates())).execute();
+        }
+
+        String text = (String)jdbc.statements.get(0).boundValues.get(1);
+        try (JsonReader reader = Json.createReader(new StringReader(text))) {
+            JsonArray json = reader.readArray();
+            assertEquals(2, json.size());
+            assertTrue(json.isNull(0));
+            assertEquals("2026-12-16T14:25:00.123456", json.getJsonObject(1).getString("stamp"));
+            assertEquals("2026-12-16T14:25:00+03:00", json.getJsonObject(1).getString("offset"));
+            assertEquals("7", json.getJsonObject(1).getString("count"));
         }
     }
 
