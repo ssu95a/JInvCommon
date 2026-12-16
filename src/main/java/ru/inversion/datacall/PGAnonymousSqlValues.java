@@ -407,7 +407,7 @@ final class PGAnonymousSqlValues {
     }
 
     /** Преобразует ISO-строки PostgreSQL без потери дробной части времени. */
-    private static Object scalarValue(JsonValue value, Class<?> javaType)
+    private static Object scalarValue( JsonValue value, Class<?> javaType )
     {
         switch (value.getValueType()) {
             case NULL:
@@ -416,7 +416,8 @@ final class PGAnonymousSqlValues {
                 String text = ((JsonString)value).getString();
                 if (javaType == null || javaType == String.class)
                     return text;
-                if (javaType == Timestamp.class || javaType == Date.class) {
+                if (javaType == Timestamp.class || javaType == Date.class)
+                {
                     if (text.indexOf('T') >= 0) {
                         TemporalAccessor parsed = ISO_DATE_TIME.parseBest(text, OffsetDateTime::from, LocalDateTime::from);
                         Timestamp timestamp = parsed instanceof OffsetDateTime
