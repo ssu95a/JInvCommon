@@ -6,12 +6,11 @@ import ru.inversion.utils.Tags;
 import java.util.List;
 import java.util.function.Function;
 
-import static ru.inversion.dataset.DataSetRowEvent.RowOperationEnum.INSERT;
-
 public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
 
     private Function<IDataSet<T>,IDataReader<T>> readerSupplier;
     private IDataReader<T> dataReader;
+    private boolean preparedPageForReader;
 
     private int pageSize = 50;
 
@@ -84,8 +83,12 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
 
     @Override
     public void executeQuery( boolean readAllRecords ) throws DataSetException {
+        beginReaderUse();
         try (ChangeBatch ignored = beginChanges()) {
             executeReaderQuery(readAllRecords);
+        }
+        finally {
+            endReaderUse();
         }
     }
 
@@ -98,6 +101,7 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
                 dataReader.close();
                 dataReader = null;
             }
+            preparedPageForReader = false;
 
             clear( );
 
@@ -129,42 +133,61 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
     }
 
     protected boolean swappingData( int nRowCount ) throws DataSetException {
+        beginReaderUse();
         try (ChangeBatch ignored = beginChanges()) {
             return readMoreRows(nRowCount);
+        }
+        finally {
+            endReaderUse();
         }
     }
 
     private boolean readMoreRows(int nRowCount) throws DataSetException {
         try {
-
-            if( dataReader != null && !dataReader.isEOF() ) {
-
-                int realRowCount = 0;
-                int rowIndex     = Math.max(  rows().size() - 1, 0 );
-
-                List<T> data = dataReader.getNextPage( nRowCount );
-
-                realRowCount = data.size();
-
-                if (realRowCount > 0) {
-                    if (hasChangeListener())
-                        insertRows(data, InsertRowModeEnum.LAST, false);
-                    else {
-                        rows().addAll(data);
-                        fireRowEvent(INSERT, null, rows().get(rowIndex), rowIndex, realRowCount);
-                    }
-                }
-
-                return true;
-            }
-        } catch( Throwable ex) {
-            throw new DataSetException( Tags.PRODUCT_LABEL + "Error on swap data. dataSetName = " + getName(), ex );
+            int legacyRowIndex = Math.max(rows().size() - 1, 0);
+            List<T> data = DataSetPage.readRows(dataReader, nRowCount);
+            if (data == null)
+                return false;
+            appendPageRows(data, legacyRowIndex);
+            return true;
         }
-        return false;
+        catch (Throwable ex) {
+            throw new DataSetException(Tags.PRODUCT_LABEL + "Error on swap data. dataSetName = " + getName(), ex);
+        }
+    }
+
+    @Override
+    DataSetPage<T> createPageRead() {
+        if (dataReader == null)
+            return null;
+        preparedPageForReader = true;
+        return new DataSetPage<>(dataReader, getPageSize(), -1, false);
+    }
+
+    @Override
+    void appendPreparedPage(DataSetPage<T> page, List<T> data) {
+        appendPageRows(data, Math.max(rows().size() - 1, 0));
+    }
+
+    @Override
+    void closePageReader() throws DataSetException {
+        IDataReader<T> reader = dataReader;
+        dataReader = null;
+        preparedPageForReader = false;
+        if (reader != null)
+            reader.close();
     }
 
     @Override
     public void close() throws Exception {
-
+        checkRowMutation();
+        beginReaderUse();
+        try {
+            if (preparedPageForReader)
+                closePageReader();
+        }
+        finally {
+            endReaderUse();
+        }
     }
 }

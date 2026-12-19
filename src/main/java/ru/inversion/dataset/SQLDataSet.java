@@ -866,8 +866,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    /** {@inheritDoc} */
    @Override
    public synchronized void executeQuery( boolean fetchAllRows ) throws DataSetException {
+      beginReaderUse();
       try (ChangeBatch ignored = beginChanges()) {
          executeDataQuery(fetchAllRows);
+      }
+      finally {
+         endReaderUse();
       }
    }
 
@@ -1617,7 +1621,16 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    @Override
    public void close( ) throws DataSetException {
       checkRowMutation();
+      beginReaderUse();
+      try {
+         closeQuery();
+      }
+      finally {
+         endReaderUse();
+      }
+   }
 
+   private void closeQuery() throws DataSetException {
       if( dataReader == null )
           detachDataReader();
 
@@ -1660,75 +1673,74 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    }
 
    public boolean swappingData ( boolean fetchAllRows  ) throws DataSetException {
+      beginReaderUse();
       try (ChangeBatch ignored = beginChanges()) {
          return readMoreRows(fetchAllRows);
+      }
+      finally {
+         endReaderUse();
       }
    }
 
    private boolean readMoreRows(boolean fetchAllRows) throws DataSetException {
       try {
-
-         final int nRowCount = fetchAllRows ? - 1 : U.<DataQueryModeEnum,Integer>decode (
-                 getDataQueryMode(),
-                 DataQueryModeEnum.QUERY_ALL_ROWS, -1,
-                 DataQueryModeEnum.SINGLE_ROW, 1,
-                 getPageSize()
-         );
-
-         final long maxFetchSize = getMaximumRecordsFetched();
-
-         if( dataReader != null && !dataReader.isEOF() ) {
-
-            int rowsToRead = nRowCount;
-            if( maxFetchSize > 0 ) {
-               long remaining = Math.max(0L, maxFetchSize - rows().size());
-               // Одной строки сверх лимита достаточно, чтобы обнаружить превышение.
-               if( remaining < Integer.MAX_VALUE && (rowsToRead < 0 || rowsToRead > remaining) )
-                  rowsToRead = (int) remaining + 1;
-            }
-
-            List< P > data = dataReader.getNextPage(rowsToRead);
-
-            final int realRowCount = data.size();
-
-            final int rowIndex     = rows().size();
-
-            if( realRowCount > 0 ) {
-
-               // Добавить проверку на MAXIMUM_RECORDS_FETCHED
-               if( maxFetchSize > 0 ) {
-
-                  if( (long) rowIndex + realRowCount > maxFetchSize ) {
-
-                     IllegalStateException failure =
-                             new IllegalStateException(
-                                     Tags.PRODUCT_LABEL
-                                             + "Exceeded the allowed number of records when reading. Max fetch size: "
-                                             + maxFetchSize);
-
-                     closeDataReaderAfterFailure(failure);
-                     throw failure;
-                  }
-
-               }
-
-               if (hasChangeListener())
-                  insertRows(data, InsertRowModeEnum.LAST, false);
-               else {
-                  rows().addAll(data);
-                  fireRowEvent(INSERT, null, rows().get(rowIndex), rowIndex, realRowCount);
-               }
-            }
-
-            if( isSingleRow() )
-               closeDataReader();
-
-            return true;
-         }
-      } catch( Throwable ex ) {
-         throw new DataSetException( Tags.PRODUCT_LABEL + "Error on swap data. dataSetName = " + getName(), ex );
+         long limit = getMaximumRecordsFetched();
+         List<P> data = DataSetPage.readRows(dataReader, pageReadCount(fetchAllRows, limit));
+         if (data == null)
+            return false;
+         appendSqlPage(data, limit);
+         if (isSingleRow())
+            closeDataReader();
+         return true;
       }
-      return false;
+      catch (Throwable ex) {
+         throw new DataSetException(Tags.PRODUCT_LABEL + "Error on swap data. dataSetName = " + getName(), ex);
+      }
+   }
+
+   private int pageReadCount(boolean fetchAllRows, long limit) {
+      int count = fetchAllRows ? -1 : U.<DataQueryModeEnum, Integer>decode(
+              getDataQueryMode(), DataQueryModeEnum.QUERY_ALL_ROWS, -1,
+              DataQueryModeEnum.SINGLE_ROW, 1, getPageSize());
+      if (limit > 0) {
+         long remaining = Math.max(0L, limit - rows().size());
+         // Одной строки сверх лимита достаточно, чтобы обнаружить превышение.
+         if (remaining < Integer.MAX_VALUE && (count < 0 || count > remaining))
+            return (int) remaining + 1;
+      }
+      return count;
+   }
+
+   private void appendSqlPage(List<P> data, long limit) {
+      int index = rows().size();
+      if (!data.isEmpty() && limit > 0 && (long) index + data.size() > limit) {
+         IllegalStateException failure = new IllegalStateException(Tags.PRODUCT_LABEL
+                 + "Exceeded the allowed number of records when reading. Max fetch size: " + limit);
+         closeDataReaderAfterFailure(failure);
+         throw failure;
+      }
+
+      appendPageRows(data, index);
+   }
+
+   @Override
+   DataSetPage<P> createPageRead() {
+      if (dataReader == null)
+         return null;
+      long limit = getMaximumRecordsFetched();
+      return new DataSetPage<>(dataReader, pageReadCount(false, limit), limit, isSingleRow());
+   }
+
+   @Override
+   void appendPreparedPage(DataSetPage<P> page, List<P> data) throws DataSetException {
+      appendSqlPage(data, page.maxFetchSize);
+      if (page.singleRow)
+         closeDataReader();
+   }
+
+   @Override
+   void closePageReader() throws DataSetException {
+      closeDataReader();
    }
 
    /**

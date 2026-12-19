@@ -67,6 +67,8 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 	final private List<P> rows;
     private Consumer<DataSetChange<P>> changeListener;
     private ChangeBatch changeBatch;
+    private DataSetPage<P> pendingPage;
+    private int readerUseDepth;
 
 
     /**
@@ -171,6 +173,102 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
         if (changeListener == null || changeBatch != null)
             return null;
         return changeBatch = new ChangeBatch();
+    }
+
+    /**
+     * Готовит чтение следующей страницы из уже исполненного запроса. Возвращает
+     * null при отсутствии reader. Вызывается владельцем DataSet между операциями.
+     * Страницу нужно применить или отклонить, прежде чем снова использовать reader.
+     */
+    public final DataSetPage<P> preparePage() {
+        checkRowMutation();
+        if (readerUseDepth != 0 || pendingPage != null)
+            throw new IllegalStateException("Reader DataSet уже используется");
+        return pendingPage = createPageRead();
+    }
+
+    /**
+     * Применяет страницу синхронно. Перед вызовом владелец проверяет актуальность
+     * запроса. Возвращает false при EOF до начала чтения, как swappingData().
+     */
+    public final boolean applyPage(DataSetPage<P> page) throws DataSetException {
+        requirePendingPage(page);
+        try (ChangeBatch ignored = beginChanges()) {
+            List<P> data = page.takeRows();
+            pendingPage = null;
+            if (data == null)
+                return false;
+
+            beginReaderUse();
+            try {
+                appendPreparedPage(page, data);
+                return true;
+            }
+            catch (DataSetException | RuntimeException | Error failure) {
+                try {
+                    closePageReader();
+                }
+                catch (DataSetException | RuntimeException | Error closeFailure) {
+                    if (failure != closeFailure)
+                        failure.addSuppressed(closeFailure);
+                }
+                throw failure;
+            }
+            finally {
+                endReaderUse();
+            }
+        }
+    }
+
+    /**
+     * Освобождает подготовленную страницу. После попытки чтения закрывает reader:
+     * курсор мог продвинуться. Во время чтения вызов отклоняется без ожидания.
+     */
+    public final void discardPage(DataSetPage<P> page) throws DataSetException {
+        checkRowMutation();
+        requirePendingPage(page);
+        boolean closeReader = page.discard();
+        pendingPage = null;
+        if (closeReader)
+            closePageReader();
+    }
+
+    private void requirePendingPage(DataSetPage<P> page) {
+        if (page == null || page != pendingPage)
+            throw new IllegalStateException("Страница не ожидает применения в этом DataSet");
+    }
+
+    final void beginReaderUse() {
+        if (pendingPage != null)
+            throw new IllegalStateException("Сначала примените или отклоните подготовленную страницу DataSet");
+        readerUseDepth++;
+    }
+
+    final void endReaderUse() {
+        readerUseDepth--;
+    }
+
+    DataSetPage<P> createPageRead() { return null; }
+
+    void appendPreparedPage(DataSetPage<P> page, List<P> data) throws DataSetException {
+        throw new UnsupportedOperationException("Применение страницы для этого DataSet");
+    }
+
+    void closePageReader() throws DataSetException {
+        throw new UnsupportedOperationException("Закрытие reader для этого DataSet");
+    }
+
+    final void appendPageRows(List<P> data, int legacyEventIndex) {
+        int count = data.size();
+        if (count == 0)
+            return;
+        if (hasChangeListener())
+            insertRows(data, InsertRowModeEnum.LAST, false);
+        else {
+            rows().addAll(data);
+            fireRowEvent(DataSetRowEvent.RowOperationEnum.INSERT, null,
+                    rows().get(legacyEventIndex), legacyEventIndex, count);
+        }
     }
 
     private List<P> removedRows(int from, int to) {
