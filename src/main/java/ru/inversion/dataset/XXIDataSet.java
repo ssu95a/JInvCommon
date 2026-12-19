@@ -572,6 +572,11 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
         fireMarkDataSetEvent( DataSetMarkEvent.MarkActionEnum.REFRESH );
     }
 
+    @Override
+    void onPreparedQueryApplied() {
+        fireMarkDataSetEvent( DataSetMarkEvent.MarkActionEnum.REFRESH );
+    }
+
     /** {@inheritDoc } */
 	@Override
 	public void markAllRows( boolean savePrevMarkedRows ) throws DataSetException

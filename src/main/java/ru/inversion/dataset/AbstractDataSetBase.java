@@ -67,7 +67,7 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 	final private List<P> rows;
     private Consumer<DataSetChange<P>> changeListener;
     private ChangeBatch changeBatch;
-    private DataSetPage<P> pendingPage;
+    private Object pendingRead;
     private int readerUseDepth;
 
 
@@ -181,10 +181,10 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * Страницу нужно применить или отклонить, прежде чем снова использовать reader.
      */
     public final DataSetPage<P> preparePage() {
-        checkRowMutation();
-        if (readerUseDepth != 0 || pendingPage != null)
-            throw new IllegalStateException("Reader DataSet уже используется");
-        return pendingPage = createPageRead();
+        checkReadPreparation();
+        DataSetPage<P> page = createPageRead();
+        setPendingRead(page);
+        return page;
     }
 
     /**
@@ -192,10 +192,10 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * запроса. Возвращает false при EOF до начала чтения, как swappingData().
      */
     public final boolean applyPage(DataSetPage<P> page) throws DataSetException {
-        requirePendingPage(page);
+        requirePendingRead(page);
         try (ChangeBatch ignored = beginChanges()) {
             List<P> data = page.takeRows();
-            pendingPage = null;
+            setPendingRead(null);
             if (data == null)
                 return false;
 
@@ -226,21 +226,35 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      */
     public final void discardPage(DataSetPage<P> page) throws DataSetException {
         checkRowMutation();
-        requirePendingPage(page);
+        requirePendingRead(page);
         boolean closeReader = page.discard();
-        pendingPage = null;
-        if (closeReader)
-            closePageReader();
+        try {
+            if (closeReader)
+                closePageReader();
+        }
+        finally {
+            setPendingRead(null);
+        }
     }
 
-    private void requirePendingPage(DataSetPage<P> page) {
-        if (page == null || page != pendingPage)
-            throw new IllegalStateException("Страница не ожидает применения в этом DataSet");
+    final void checkReadPreparation() {
+        checkRowMutation();
+        if (readerUseDepth != 0 || pendingRead != null)
+            throw new IllegalStateException("Reader DataSet уже используется");
+    }
+
+    final void requirePendingRead(Object operation) {
+        if (operation == null || operation != pendingRead)
+            throw new IllegalStateException("Операция чтения не ожидает применения в этом DataSet");
+    }
+
+    final void setPendingRead(Object operation) {
+        pendingRead = operation;
     }
 
     final void beginReaderUse() {
-        if (pendingPage != null)
-            throw new IllegalStateException("Сначала примените или отклоните подготовленную страницу DataSet");
+        if (pendingRead != null)
+            throw new IllegalStateException("Сначала примените или отклоните подготовленную операцию чтения DataSet");
         readerUseDepth++;
     }
 

@@ -26,6 +26,7 @@ import ru.inversion.utils.TriFunction;
 
 import javax.persistence.*;
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.util.*;
 import java.util.function.*;
 import java.util.stream.Collectors;
@@ -45,6 +46,8 @@ import static ru.inversion.dataset.IRowMapper.EMPTY_MAPPER;
  * @author Sulimoff
  */
 public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet<P> {
+
+   private static final Object PREPARING_QUERY = new Object();
 
    /**
     * TaskContext для SQLDataSet.
@@ -765,17 +768,6 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    }
 
 
-   /** */
-   private int incrementCounter() throws DataSetException {
-
-      Integer execute_count = U.nvl( getProperty("ds.execute_count"), 0 ) + 1;
-
-      setProperty ( "ds.execute_count", execute_count );
-
-      return execute_count;
-   }
-
-
    /** Canonical SELECT builder */
    protected DataSetSelectBuilder createDataSetSelectBuilder( boolean ignoreFilters )
    {
@@ -877,100 +869,215 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
 
    private void executeDataQuery(boolean fetchAllRows) throws DataSetException {
       try {
-
-         fireDataSetEvent( DataSetEvent.DataSetEventType.EXECUTE, true );
-
-         Integer previousExecuteCount = getProperty("ds.execute_count");
-
-         // увеличиваем счетчик выполнения запросов в dataSet
-         int executeCount = incrementCounter( );
+         Integer previousExecuteCount = startDataQuery();
 
          try {
-
-            if( executeCount == 1 )
-            {
-               fireDataSetEvent( DataSetEvent.DataSetEventType.FIRST_TIME_EXECUTE, true );
-
-               onBeforeFirstExecute( );
-            }
-
-            if( dataReader == null || needReCreateReader.getValue() )
-            {
-               DataSetSelectBuilder.PreparedQuery previous = preparedQuery;
-               if( dataReader != null )
-                   closeDataReader();
-
-               preparedQuery = previous;
-               PreparedSql sql = prepareDataQuery();
-               if( preparedQuery != null && (preparedQuery == previous || preparedQuery.sql() != sql) )
-                   preparedQuery = null;
-               preparedDataQuery = sql;
-
-               dataReader = new JDBCDataReader<>( getTaskContextForUse().getConnection(), sql, getRowMapper(), getRowClass(), isSupportMark());
-
+            initializeDataQuery(previousExecuteCount);
+            if( dataReader == null || needReCreateReader.getValue() ) {
+               PreparedSql sql = rebuildDataQuery();
+               dataReader = new JDBCDataReader<>(getTaskContextForUse().getConnection(), sql,
+                       getRowMapper(), getRowClass(), isSupportMark());
                needReCreateReader.setValue(false);
             }
 
             executePreparedDataQuery();
-
             totalRowCount = -1;
-
-            clear( );
-            swappingData( fetchAllRows );
-
-            // Предикаты подтверждаются только после успешной загрузки первой страницы.
-            predicates.values().stream().filter(PredicateItem::isPre).forEach(PredicateItem::makeFinal);
+            clear();
+            swappingData(fetchAllRows);
+            finalizeQueryPredicates();
          }
-         catch( Throwable th ) {
-            // Первая инициализация не завершена: retry должен снова вызвать
-            // onBeforeFirstExecute() и восстановить auto/default filters.
-            if( executeCount == 1 )
-                setProperty("ds.execute_count", previousExecuteCount);
-
-            // При ошибке исполнения ИЛИ чтения первой страницы pre-предикаты откатываются.
-            predicates.entrySet().removeIf(entry -> entry.getValue().isPre());
-
-            needReCreateReader();
-
-            // Не оставляем открытый курсор/PreparedStatement после неудачной загрузки.
-            closeDataReaderAfterFailure(th);
-
-            throw th;
+         catch( Throwable failure ) {
+            failDataQuery(previousExecuteCount, failure);
+            throw failure;
          }
 
-         if( getLoadedRowCount() > 0 )
-             setCurrentRowNum( 0 );
-
-         if( executeCount == 1 )
-             fireDataSetEvent( DataSetEvent.DataSetEventType.FIRST_TIME_EXECUTE, false );
-
-         fireDataSetEvent( DataSetEvent.DataSetEventType.EXECUTE, false );
-
+         finishDataQuery(previousExecuteCount);
       }
-      catch( Throwable th ) {
-         throw new DataSetException( Tags.PRODUCT_LABEL + "Error in dataSet on executeQuery", th );
+      catch( Throwable failure ) {
+         throw dataQueryFailure(failure);
       }
    }
 
+   /** Готовит запрос с обычным режимом загрузки, как executeQuery(). */
+   public final DataSetQuery<P> prepareQuery() throws DataSetException {
+      return prepareQuery(false);
+   }
 
-   /** */
-   private void executePreparedDataQuery() throws DataSetException
-   {
+   /**
+    * На владельце DataSet выполняет BEFORE и первую инициализацию, фиксирует SQL,
+    * JDBC-параметры и режим загрузки. Закрывает прежний reader, сохраняя строки.
+    * Операцию нужно передать на чтение, затем применить или отклонить.
+    */
+   public final DataSetQuery<P> prepareQuery(boolean fetchAllRows) throws DataSetException {
+      checkReadPreparation();
+      setPendingRead(PREPARING_QUERY);
+      Integer previousExecuteCount = null;
+      boolean started = false;
+      try {
+         DataSetQuery<P> query;
+         try (ChangeBatch ignored = beginChanges()) {
+            previousExecuteCount = startDataQuery();
+            started = true;
+            initializeDataQuery(previousExecuteCount);
 
-      if( preparedDataQuery == null )
-      {
-          dataReader.executeQuery( mainSqlParameters );
-          return;
+            PreparedSql sql = rebuildDataQuery();
+            Connection connection = getTaskContextForUse().getConnection();
+            IRowMapper<P> mapper = getRowMapper();
+            Class<P> rowClass = getRowClass();
+            boolean mark = isSupportMark();
+            needReCreateReader.setValue(false);
+
+            List<Object> jdbcValues = resolveDataQueryValues();
+            long limit = getMaximumRecordsFetched();
+            query = new DataSetQuery<>(() -> new JDBCDataReader<>(connection, sql, mapper, rowClass, mark),
+                    jdbcValues, pageReadCount(fetchAllRows, limit, 0), limit, isSingleRow(), previousExecuteCount);
+         }
+         setPendingRead(query);
+         return query;
       }
+      catch (Throwable failure) {
+         try {
+            if (started)
+               failDataQuery(previousExecuteCount, failure);
+         }
+         finally {
+            setPendingRead(null);
+         }
+         throw dataQueryFailure(failure);
+      }
+   }
 
-      List<Object> jdbcValues;
+   /**
+    * На владельце DataSet применяет успешно прочитанный актуальный результат.
+    * Актуальность проверяет вызывающая сторона. Операция потребляется один раз.
+    */
+   public final void applyQuery(DataSetQuery<P> query) throws DataSetException {
+      checkRowMutation();
+      requirePendingRead(query);
+      List<P> data = query.completedRows();
+      dataReader = query.resolve();
+      if (dataReader == null)
+         detachDataReader();
+      try (ChangeBatch ignored = beginChanges()) {
+         try {
+            totalRowCount = -1;
+            clear();
+            appendPageRows(data, 0);
+            finalizeQueryPredicates();
+         }
+         catch (Throwable failure) {
+            failDataQuery(query.previousExecuteCount, failure);
+            throw dataQueryFailure(failure);
+         }
+         try {
+            finishDataQuery(query.previousExecuteCount);
+         }
+         catch (Throwable failure) {
+            throw dataQueryFailure(failure);
+         }
+      }
+      finally {
+         setPendingRead(null);
+      }
+      onPreparedQueryApplied();
+   }
 
-      if( preparedQuery != null && preparedQuery.sql() == preparedDataQuery )
-         jdbcValues = preparedQuery.jdbcValues(mainSqlParameters);
+   /**
+    * Отклоняет запрос до начала или после завершения чтения. Закрывает полученный
+    * reader и сбрасывает состояние первой инициализации для повторной попытки.
+    * Прежние строки и курсор сохраняются.
+    */
+   public final void discardQuery(DataSetQuery<P> query) throws DataSetException {
+      checkRowMutation();
+      requirePendingRead(query);
+      ISQLDataReader<P> reader = query.resolve();
+      try (ISQLDataReader<P> discardedReader = reader) {
+         detachDataReader();
+         resetFailedDataQuery(query.previousExecuteCount);
+      }
+      finally {
+         setPendingRead(null);
+      }
+   }
+
+   void onPreparedQueryApplied() { }
+
+   private Integer startDataQuery() {
+      fireDataSetEvent(EXECUTE, true);
+      Integer previousExecuteCount = getProperty("ds.execute_count");
+      setProperty("ds.execute_count", U.nvl(previousExecuteCount, 0) + 1);
+      return previousExecuteCount;
+   }
+
+   private static boolean isFirstQuery(Integer previousExecuteCount) {
+      return previousExecuteCount == null || previousExecuteCount == 0;
+   }
+
+   private void initializeDataQuery(Integer previousExecuteCount) throws DataSetException {
+      if (isFirstQuery(previousExecuteCount)) {
+         fireDataSetEvent(FIRST_TIME_EXECUTE, true);
+         onBeforeFirstExecute();
+      }
+   }
+
+   private void finalizeQueryPredicates() {
+      predicates.values().stream().filter(PredicateItem::isPre).forEach(PredicateItem::makeFinal);
+   }
+
+   private void finishDataQuery(Integer previousExecuteCount) {
+      if (getLoadedRowCount() > 0)
+         setCurrentRowNum(0);
+
+      if (isFirstQuery(previousExecuteCount))
+         fireDataSetEvent(FIRST_TIME_EXECUTE, false);
+      fireDataSetEvent(EXECUTE, false);
+   }
+
+   private void resetFailedDataQuery(Integer previousExecuteCount) {
+      if (isFirstQuery(previousExecuteCount))
+         setProperty("ds.execute_count", previousExecuteCount);
+      predicates.entrySet().removeIf(entry -> entry.getValue().isPre());
+      needReCreateReader();
+   }
+
+   private void failDataQuery(Integer previousExecuteCount, Throwable failure) {
+      try {
+         resetFailedDataQuery(previousExecuteCount);
+      }
+      catch (RuntimeException | Error resetFailure) {
+         if (resetFailure != failure)
+            failure.addSuppressed(resetFailure);
+      }
+      closeDataReaderAfterFailure(failure);
+   }
+
+   private static DataSetException dataQueryFailure(Throwable failure) {
+      return new DataSetException(Tags.PRODUCT_LABEL + "Error in dataSet on executeQuery", failure);
+   }
+
+   private PreparedSql rebuildDataQuery() throws DataSetException {
+      DataSetSelectBuilder.PreparedQuery previous = preparedQuery;
+      if (dataReader != null)
+         closeDataReader();
+
+      preparedQuery = previous;
+      PreparedSql sql = prepareDataQuery();
+      if (preparedQuery != null && (preparedQuery == previous || preparedQuery.sql() != sql))
+         preparedQuery = null;
+      return preparedDataQuery = sql;
+   }
+
+   private void executePreparedDataQuery() throws DataSetException {
+      if (preparedDataQuery == null)
+         dataReader.executeQuery(mainSqlParameters);
       else
-         jdbcValues = PreparedSqlValues.jdbc( preparedDataQuery, mainSqlParameters );
+         dataReader.executeQuery(resolveDataQueryValues());
+   }
 
-      dataReader.executeQuery(jdbcValues);
+   private List<Object> resolveDataQueryValues() {
+      if (preparedQuery != null && preparedQuery.sql() == preparedDataQuery)
+         return preparedQuery.jdbcValues(mainSqlParameters);
+      return PreparedSqlValues.jdbc(preparedDataQuery, mainSqlParameters);
    }
 
 
@@ -1600,10 +1707,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    /** */
    private void closeDataReaderAfterFailure( Throwable failure )
    {
-      ISQLDataReader<P> reader = detachDataReader();
+      closeReaderAfterFailure(detachDataReader(), failure);
+   }
 
+   static void closeReaderAfterFailure(ISQLDataReader<?> reader, Throwable failure) {
       if( reader == null )
-          return;
+         return;
 
       try {
          reader.close();
@@ -1685,7 +1794,7 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    private boolean readMoreRows(boolean fetchAllRows) throws DataSetException {
       try {
          long limit = getMaximumRecordsFetched();
-         List<P> data = DataSetPage.readRows(dataReader, pageReadCount(fetchAllRows, limit));
+         List<P> data = DataSetPage.readRows(dataReader, pageReadCount(fetchAllRows, limit, rows().size()));
          if (data == null)
             return false;
          appendSqlPage(data, limit);
@@ -1698,12 +1807,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
       }
    }
 
-   private int pageReadCount(boolean fetchAllRows, long limit) {
+   private int pageReadCount(boolean fetchAllRows, long limit, int loadedRows) {
       int count = fetchAllRows ? -1 : U.<DataQueryModeEnum, Integer>decode(
               getDataQueryMode(), DataQueryModeEnum.QUERY_ALL_ROWS, -1,
               DataQueryModeEnum.SINGLE_ROW, 1, getPageSize());
       if (limit > 0) {
-         long remaining = Math.max(0L, limit - rows().size());
+         long remaining = Math.max(0L, limit - loadedRows);
          // Одной строки сверх лимита достаточно, чтобы обнаружить превышение.
          if (remaining < Integer.MAX_VALUE && (count < 0 || count > remaining))
             return (int) remaining + 1;
@@ -1713,14 +1822,23 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
 
    private void appendSqlPage(List<P> data, long limit) {
       int index = rows().size();
-      if (!data.isEmpty() && limit > 0 && (long) index + data.size() > limit) {
-         IllegalStateException failure = new IllegalStateException(Tags.PRODUCT_LABEL
-                 + "Exceeded the allowed number of records when reading. Max fetch size: " + limit);
-         closeDataReaderAfterFailure(failure);
-         throw failure;
+      if (!data.isEmpty()) {
+         try {
+            checkFetchLimit((long) index + data.size(), limit);
+         }
+         catch (IllegalStateException failure) {
+            closeDataReaderAfterFailure(failure);
+            throw failure;
+         }
       }
 
       appendPageRows(data, index);
+   }
+
+   static void checkFetchLimit(long count, long limit) {
+      if (limit > 0 && count > limit)
+         throw new IllegalStateException(Tags.PRODUCT_LABEL
+                 + "Exceeded the allowed number of records when reading. Max fetch size: " + limit);
    }
 
    @Override
@@ -1728,7 +1846,7 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
       if (dataReader == null)
          return null;
       long limit = getMaximumRecordsFetched();
-      return new DataSetPage<>(dataReader, pageReadCount(false, limit), limit, isSingleRow());
+      return new DataSetPage<>(dataReader, pageReadCount(false, limit, rows().size()), limit, isSingleRow());
    }
 
    @Override
