@@ -18,6 +18,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class DataSetPageTest {
 
     @Test
+    void applyingFilterListDoesNotClearFiltersWhilePageIsPending() throws Exception {
+        Pages reader = new Pages(singletonList("A"));
+        TestSqlDataSet ds = new TestSqlDataSet(reader);
+        int filterId = ds.setFilter("id = 1", false, false);
+        DataSetPage<String> page = ds.preparePage();
+
+        DataSetException failure = assertThrows(DataSetException.class, () -> ds.applyFilterList(emptyList()));
+
+        assertTrue(failure.getCause() instanceof IllegalStateException);
+        assertEquals("id = 1", ds.predicates().get(filterId).getFilterStr());
+        assertEquals(0, reader.reads);
+        page.read();
+        assertTrue(ds.applyPage(page));
+        assertEquals(singletonList("A"), ds.getRows());
+    }
+
+    @Test
     void sequenceKeepsTheCursorAndOnlyPublishesAppliedRows() throws Exception {
         Pages reader = new Pages(singletonList("A"), asList("B", "C"), emptyList());
         ReaderDataSet<String> ds = new ReaderDataSet<>(String.class, ignored -> reader);

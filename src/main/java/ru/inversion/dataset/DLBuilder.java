@@ -270,17 +270,22 @@ public class DLBuilder<S,D,P,T> {
                 {
                     final ISQLDataSet<?> sqds = (ISQLDataSet<?>)destination;
 
-                    if( row != null ) {
+                    SQLDataSet<?> guarded = beginSqlDestinationUse(sqds);
+                    try {
+                        if( row != null ) {
+                            pairsColumn.forEach( (p) -> sqds.setParameter( p.second, p.first.apply(row) ));
 
-                        pairsColumn.forEach( (p) -> sqds.setParameter( p.second, p.first.apply(row) ));
-
-                        if( requeryIf.get() )
-                            sqds.executeQuery();
+                            if( requeryIf.get() )
+                                sqds.executeQuery();
+                        }
+                        else {
+                            pairsColumn.stream().forEach( (p) -> sqds.setParameter( p.second, null ));
+                            sqds.clear();
+                        }
                     }
-                    else
-                    {
-                        pairsColumn.stream().forEach( (p) -> sqds.setParameter( p.second, null ));
-                        sqds.clear();
+                    finally {
+                        if( guarded != null )
+                            guarded.endReaderUse();
                     }
                 }
                 else if( destination instanceof SQLTreeDataSet )
@@ -430,15 +435,22 @@ public class DLBuilder<S,D,P,T> {
             try {
                 if (source == null)
                     throw new IllegalStateException(Tags.PRODUCT_LABEL + "DataSetLink already closed");
-                if (row == null) {
-                    destination.clear();
-                    for (Triplet<Function<P,T>,String,Boolean> column : columns)
-                        destination.setParameter(column.second, null);
-                } else {
-                    for (Triplet<Function<P,T>,String,Boolean> column : columns)
-                        destination.setParameter(column.second, column.first.apply(row));
-                    if (requeryIf.get())
-                        destination.executeQuery();
+                SQLDataSet<?> guarded = beginSqlDestinationUse(destination);
+                try {
+                    if (row == null) {
+                        destination.clear();
+                        for (Triplet<Function<P,T>,String,Boolean> column : columns)
+                            destination.setParameter(column.second, null);
+                    } else {
+                        for (Triplet<Function<P,T>,String,Boolean> column : columns)
+                            destination.setParameter(column.second, column.first.apply(row));
+                        if (requeryIf.get())
+                            destination.executeQuery();
+                    }
+                }
+                finally {
+                    if (guarded != null)
+                        guarded.endReaderUse();
                 }
             } catch (Throwable th) {
                 throw new RuntimeException(Tags.PRODUCT_LABEL + "DataSetLink: Error on refresh dep dataSet", th);
@@ -788,6 +800,27 @@ public class DLBuilder<S,D,P,T> {
         if( pairsColumn.isEmpty() )
             throw new IllegalStateException( Tags.PRODUCT_LABEL + "DataLinkBuilder: no join column specified" );
 
+        SQLDataSet<?> guarded = beginSqlDestinationUse(destination);
+        try {
+            return createLink();
+        }
+        finally {
+            if( guarded != null )
+                guarded.endReaderUse();
+        }
+    }
+
+    private static SQLDataSet<?> beginSqlDestinationUse(Object destination) {
+        if( !(destination instanceof SQLDataSet<?>) )
+            return null;
+
+        SQLDataSet<?> dataSet = (SQLDataSet<?>)destination;
+        dataSet.checkRowMutation();
+        dataSet.beginReaderUse();
+        return dataSet;
+    }
+
+    private IDataLink<S,D> createLink() {
         if(  source instanceof IDataSet && destination instanceof ISQLDataSet )
         {
             return (IDataLink<S,D>)new DataSet2DataSetLink<>(

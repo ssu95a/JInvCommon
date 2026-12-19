@@ -9,6 +9,7 @@ import ru.inversion.tds.SQLTreeDataSet;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -779,6 +780,42 @@ public class LegacyLinkBuildersCompatibilityTest {
         assertEquals(1, destination.queries);
         ((AutoCloseable) link).close();
         assertEquals(Integer.valueOf(31), destination.removedFilters.get(0));
+    }
+
+    @Test
+    public void dlBuilderDoesNotChangeDetailParametersWhileItsPageIsPending() throws Exception {
+        Source source = new Source(new Row(1, "A"));
+        SQLDataSet<Row> detail = new SQLDataSet<Row>(null, Row.class) {
+            {
+                dataReader = new ISQLDataReader<Row>() {
+                    @Override public boolean isEOF() { return false; }
+                    @Override public List<Row> getNextPage(int count) { return Collections.emptyList(); }
+                    @Override public void executeQuery(IParameters parameters) { throw new AssertionError(); }
+                    @Override public void close() { }
+                };
+            }
+        };
+        AtomicBoolean requery = new AtomicBoolean();
+        DLBuilder<IDataSet<Row>, ISQLDataSet<Row>, Row, Integer> builder =
+                new DLBuilder<IDataSet<Row>, ISQLDataSet<Row>, Row, Integer>()
+                        .source(source.dataSet).destination(detail)
+                        .joinColumn(row -> row.id, "PARENT_ID").requeryIf(requery::get);
+        AutoCloseable link = (AutoCloseable) builder.link();
+        DataSetPage<Row> page = detail.preparePage();
+        try {
+            requery.set(true);
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> source.navigate(new Row(2, "B")));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+            assertEquals(Integer.valueOf(1), detail.getParameter("PARENT_ID"));
+
+            assertThrows(IllegalStateException.class, builder::link);
+            assertEquals(Integer.valueOf(1), detail.getParameter("PARENT_ID"));
+            assertEquals(1, detail.predicates().size());
+        }
+        finally {
+            detail.discardPage(page);
+            link.close();
+        }
     }
 
     @Test

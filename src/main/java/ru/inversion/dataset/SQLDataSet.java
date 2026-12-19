@@ -1819,26 +1819,25 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    public int applyFilterList( List<IFilterItem> filterList ) throws DataSetException {
 
       try {
+         checkRowMutation();
+         beginReaderUse();
+         try {
+            clearFilter( false );
 
-         clearFilter( false );
+            int filterId = 0;
 
-         if( filterList == null || filterList.isEmpty() ) {
+            if( filterList != null && !filterList.isEmpty() ) {
+               String filterStr = filterList2SQLPredicat( filterList );
+               if( S.isNotNullOrEmpty(filterStr) )
+                  filterId = setFilter( filterStr, false, false );
+            }
+
             executeQuery( );
-            return 0;
+            return filterId;
          }
-
-
-         String filterStr = filterList2SQLPredicat( filterList );
-
-         int filterId = 0;
-
-         if( S.isNotNullOrEmpty(filterStr) )
-            filterId = setFilter( filterStr, false, false );
-
-         executeQuery( );
-
-         return filterId;
-
+         finally {
+            endReaderUse();
+         }
       } catch( Exception ex ) {
          throw new DataSetException( Tags.PRODUCT_LABEL + "applyFilterList", ex );
       }

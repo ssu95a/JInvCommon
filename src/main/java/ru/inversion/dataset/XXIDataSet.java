@@ -577,8 +577,12 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
 	public void markAllRows( boolean savePrevMarkedRows ) throws DataSetException
     {
         try {
-            if( isSupportMark() )
-            {
+            if( !isSupportMark() )
+                return;
+
+            checkRowMutation();
+            beginReaderUse();
+            try {
                 DataSetSelectBuilder source = createMarkSourceBuilder();
                 PreparedSql select = source.prepare();
                 Long actualMarkerID = getOrCreateMarkerID();
@@ -603,6 +607,9 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
 
                 fireMarkDataSetEvent( DataSetMarkEvent.MarkActionEnum.MARK_ALL );
             }
+            finally {
+                endReaderUse();
+            }
         }
         catch( Throwable th ) {
             throw new DataSetException( Tags.PRODUCT_LABEL + "markAllRow", th );
@@ -614,9 +621,12 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
 	public void unMarkAllRows( boolean savePrevMarkedRows ) throws DataSetException {
 
         try {
+            if( !isSupportMark() || getMarkerID() == null )
+                return;
 
-            if( isSupportMark() && getMarkerID() != null ) {
-
+            checkRowMutation();
+            beginReaderUse();
+            try {
                 if( savePrevMarkedRows ) {
 
                     DataSetSelectBuilder source = createMarkSourceBuilder();
@@ -642,6 +652,9 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
                 super.executeQuery( );
 
                 fireMarkDataSetEvent( DataSetMarkEvent.MarkActionEnum.UNMARK_ALL );
+            }
+            finally {
+                endReaderUse();
             }
         }
         catch( Throwable th ) {

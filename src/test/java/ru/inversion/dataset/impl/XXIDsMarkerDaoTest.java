@@ -2,10 +2,15 @@ package ru.inversion.dataset.impl;
 
 import org.junit.Test;
 import ru.inversion.dataset.DataSetException;
+import ru.inversion.dataset.DataSetPage;
+import ru.inversion.dataset.IParameters;
+import ru.inversion.dataset.ISQLDataReader;
+import ru.inversion.dataset.XXIDataSet;
 import ru.inversion.dataset.mark.IIDMarkable;
 import ru.inversion.dataset.mark.IUMarkable;
 import ru.inversion.dataset.mark.MarkDescriptor;
 import ru.inversion.db.JInvDbException;
+import ru.inversion.db.dialect.SqlDialectFactory;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.jdbc.PreparedSql;
@@ -26,6 +31,57 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class XXIDsMarkerDaoTest {
+
+    @Test
+    public void pendingPageRejectsMarkAllBeforeDmlOrCommit() throws Exception {
+        assertPendingPageRejectsBulkMark(true, false);
+        assertPendingPageRejectsBulkMark(true, true);
+    }
+
+    @Test
+    public void pendingPageRejectsUnmarkAllBeforeDmlOrCommit() throws Exception {
+        assertPendingPageRejectsBulkMark(false, false);
+        assertPendingPageRejectsBulkMark(false, true);
+    }
+
+    private static void assertPendingPageRejectsBulkMark(boolean mark, boolean keepPrevious) throws Exception {
+        TxJdbc jdbc = new TxJdbc();
+        TaskContext tc = taskContext(jdbc.connection());
+        MarkIdRow row = new MarkIdRow(1L);
+        XXIDataSet<MarkIdRow> ds = new XXIDataSet<MarkIdRow>(tc, MarkIdRow.class) {
+            {
+                dataReader = new ISQLDataReader<MarkIdRow>() {
+                    @Override public boolean isEOF() { return false; }
+                    @Override public List<MarkIdRow> getNextPage(int count) { return Collections.singletonList(row); }
+                    @Override public void executeQuery(IParameters parameters) { throw new AssertionError(); }
+                    @Override public void close() { }
+                };
+            }
+
+            @Override
+            protected DataSetSelectBuilder createDataSetSelectBuilder(boolean ignoreFilters) {
+                return new DataSetSelectBuilder("select ID from t", SqlDialectFactory.POSTGRES);
+            }
+        };
+        ds.setMarkerID(10L);
+        DataSetPage<MarkIdRow> page = ds.preparePage();
+        assertNotNull(page);
+        try {
+            if (mark)
+                ds.markAllRows(keepPrevious);
+            else
+                ds.unMarkAllRows(keepPrevious);
+            fail("Expected DataSetException");
+        }
+        catch (DataSetException expected) {
+            assertTrue(jdbc.events.toString(), jdbc.events.isEmpty());
+            assertTrue(expected.getCause() instanceof IllegalStateException);
+        }
+
+        page.read();
+        assertTrue(ds.applyPage(page));
+        assertSame(row, ds.getRow(0));
+    }
 
     @Test
     public void replacingAllMarksRollsBackDeleteWhenInsertFails()
