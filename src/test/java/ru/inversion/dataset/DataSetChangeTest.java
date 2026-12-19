@@ -63,29 +63,88 @@ class DataSetChangeTest {
     }
 
     @Test
-    void groupRemovalCompletesBeforeCallbacksEvenWhenAListenerFails() {
+    void groupRemovalNotifiesInlineAndReportsFailuresAfterThePreciseChange() {
         ArrayDataSet<String> ds = new ArrayDataSet<>(String.class);
         ds.insertRows(asList("A", "B", "C", "D"), LAST, true);
         List<String> trace = new ArrayList<>();
-        ds.setChangeListener(change -> trace.add("точное " + ds.getRows() + " курсор " + change.getCurrentRow()));
+        IllegalStateException firstFailure = new IllegalStateException("первый DELETE");
+        IllegalStateException secondFailure = new IllegalStateException("второй DELETE");
+        ds.setChangeListener(change -> {
+            trace.add("точное " + ds.getRows() + " курсор " + change.getCurrentRow());
+            if (change.getRanges().get(0).getKind() == REMOVE) {
+                assertEquals(2, change.getRanges().size());
+                assertEquals(Collections.singletonList("C"), change.getRanges().get(0).getRemoved());
+                assertEquals(Collections.singletonList("A"), change.getRanges().get(1).getRemoved());
+            }
+        });
         ds.addRowListener(event -> {
             trace.add(event.getRowOperation() + " " + ds.getRows());
             if ("C".equals(event.getOldRow())) {
                 assertThrows(IllegalStateException.class, () -> ds.insertRow("X", FIRST, false));
-                throw new IllegalStateException("ошибка слушателя");
+                throw firstFailure;
             }
+            if ("A".equals(event.getOldRow()))
+                throw secondFailure;
         });
 
         DataSetChange.NotificationException failure = assertThrows(DataSetChange.NotificationException.class,
                 () -> ds.removeRows((r, ignored) -> r.equals("A") || r.equals("C"), null));
 
-        assertEquals("ошибка слушателя", failure.getCause().getMessage());
+        assertSame(firstFailure, failure.getCause());
+        assertArrayEquals(new Throwable[]{secondFailure}, firstFailure.getSuppressed());
         assertEquals(asList("B", "D"), ds.getRows());
-        assertEquals(asList("точное [B, D] курсор B", "DELETE [B, D]", "DELETE [B, D]"), trace);
+        assertEquals(asList("DELETE [A, B, D]", "DELETE [B, D]", "точное [B, D] курсор B"), trace);
 
         ds.insertRow("X", FIRST, false);
         assertEquals(asList("X", "B", "D"), ds.getRows());
         assertEquals("B", ds.getCurrentRow());
+    }
+
+    @Test
+    void legacyNavigationAndAfterRunBeforeThePreciseChange() {
+        Pages reader = new Pages(Collections.singletonList("A"));
+        ReaderDataSet<String> ds = new ReaderDataSet<>(String.class, ignored -> reader);
+        List<String> trace = new ArrayList<>();
+        IllegalStateException afterFailure = new IllegalStateException("EXECUTE AFTER");
+        ds.addRowListener(event -> trace.add("INSERT " + ds.getCurrentRowNum()));
+        ds.addNavigationListener(event -> {
+            trace.add("навигация " + ds.getCurrentRowNum());
+            assertThrows(IllegalStateException.class, ds::clear);
+        });
+        ds.addDataSetListener(event -> {
+            if (event.isBefore())
+                trace.add("BEFORE " + reader.reads);
+            else {
+                trace.add("AFTER " + ds.getCurrentRowNum());
+                throw afterFailure;
+            }
+        });
+        ds.setChangeListener(event -> trace.add("точное " + event.getCurrentRow()));
+
+        DataSetChange.NotificationException failure = assertThrows(DataSetChange.NotificationException.class,
+                ds::executeQuery);
+
+        assertSame(afterFailure, failure.getCause());
+        assertEquals(asList("BEFORE 0", "INSERT -1", "навигация 0", "AFTER 0", "точное A"), trace);
+        assertEquals(Collections.singletonList("A"), ds.getRows());
+    }
+
+    @Test
+    void legacyBeforeCanStillAbortTheQueryBeforeReading() {
+        Pages reader = new Pages(Collections.singletonList("A"));
+        ReaderDataSet<String> ds = new ReaderDataSet<>(String.class, ignored -> reader);
+        ds.setChangeListener(event -> fail("Данные ещё не изменены"));
+        IllegalStateException beforeFailure = new IllegalStateException("EXECUTE BEFORE");
+        ds.addDataSetListener(event -> {
+            assertTrue(event.isBefore());
+            throw beforeFailure;
+        });
+
+        DataSetException failure = assertThrows(DataSetException.class, ds::executeQuery);
+
+        assertSame(beforeFailure, failure.getCause());
+        assertEquals(0, reader.reads);
+        assertTrue(ds.isEmpty());
     }
 
     @Test

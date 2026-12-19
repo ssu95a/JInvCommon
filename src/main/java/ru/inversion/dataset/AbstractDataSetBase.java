@@ -186,7 +186,7 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 
     final class ChangeBatch implements AutoCloseable {
         private List<DataSetChange.Range<P>> ranges;
-        private List<Runnable> notifications;
+        private Throwable notificationFailure;
         private boolean cursorChanged;
         private boolean inCallback;
 
@@ -196,43 +196,39 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
             ranges.add(new DataSetChange.Range<>(kind, from, to, removed, permutation));
         }
 
-        void defer(Runnable notification) {
-            if (notifications == null)
-                notifications = new ArrayList<>();
-            notifications.add(notification);
-        }
-
         @Override
         public void close() {
-            Throwable failure = null;
-            inCallback = true;
             try {
                 if (ranges != null || cursorChanged) {
                     DataSetChange<P> event = new DataSetChange<>(ranges, getCurrentRowNum(), getCurrentRow());
-                    failure = deliver(null, () -> changeListener.accept(event));
+                    notifyListeners(() -> changeListener.accept(event), false);
                 }
-                if (notifications != null)
-                    for (Runnable notification : notifications)
-                        failure = deliver(failure, notification);
             }
             finally {
                 changeBatch = null;
             }
-            if (failure != null)
-                throw new DataSetChange.NotificationException(failure);
+            if (notificationFailure != null)
+                throw new DataSetChange.NotificationException(notificationFailure);
         }
 
-        private Throwable deliver(Throwable first, Runnable notification) {
+        /** BEFORE может остановить операцию. Ошибки остальных уведомлений передаём после точного события. */
+        private void notifyListeners(Runnable notification, boolean before) {
+            boolean previous = inCallback;
+            inCallback = true;
             try {
                 notification.run();
             }
             catch (RuntimeException | Error failure) {
-                if (first == null)
-                    return failure;
-                if (first != failure)
-                    first.addSuppressed(failure);
+                if (before)
+                    throw failure;
+                if (notificationFailure == null)
+                    notificationFailure = failure;
+                else if (notificationFailure != failure)
+                    notificationFailure.addSuppressed(failure);
             }
-            return first;
+            finally {
+                inCallback = previous;
+            }
         }
     }
 
@@ -795,19 +791,8 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 	protected void fireDataSetEvent( DataSetEvent.DataSetEventType eventType, boolean before ) {
         if (changeBatch == null)
             dataSetListeners.fire(new DataSetEvent(this, eventType, before));
-        else if (!dataSetListeners.isEmpty()) {
-            if (!before)
-                changeBatch.defer(() -> dataSetListeners.fire(new DataSetEvent(this, eventType, false)));
-            else {
-                changeBatch.inCallback = true;
-                try {
-                    dataSetListeners.fire(new DataSetEvent(this, eventType, true));
-                }
-                finally {
-                    changeBatch.inCallback = false;
-                }
-            }
-        }
+        else if (!dataSetListeners.isEmpty())
+            changeBatch.notifyListeners(() -> dataSetListeners.fire(new DataSetEvent(this, eventType, before)), before);
 	}
 
 	/** {@inheritDoc} */
@@ -839,8 +824,8 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
         else {
             changeBatch.cursorChanged = true;
             if (!navigationListeners.isEmpty())
-                changeBatch.defer(() -> navigationListeners.fire(
-                        new DataSetNavigationEvent<>(this, oldRow, newRow, oldRowIndex, newRowIndex)));
+                changeBatch.notifyListeners(() -> navigationListeners.fire(
+                        new DataSetNavigationEvent<>(this, oldRow, newRow, oldRowIndex, newRowIndex)), false);
         }
 	}
 
@@ -867,8 +852,8 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
         if (changeBatch == null)
             dataSetRowListeners.fire(new DataSetRowEvent<>(this, rowOperation, oldRow, newRow, rowIndex, rowCount));
         else if (!dataSetRowListeners.isEmpty())
-            changeBatch.defer(() -> dataSetRowListeners.fire(
-                    new DataSetRowEvent<>(this, rowOperation, oldRow, newRow, rowIndex, rowCount)));
+            changeBatch.notifyListeners(() -> dataSetRowListeners.fire(
+                    new DataSetRowEvent<>(this, rowOperation, oldRow, newRow, rowIndex, rowCount)), false);
 	}
 
 
