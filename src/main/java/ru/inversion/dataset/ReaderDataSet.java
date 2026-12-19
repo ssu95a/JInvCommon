@@ -84,6 +84,12 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
 
     @Override
     public void executeQuery( boolean readAllRecords ) throws DataSetException {
+        try (ChangeBatch ignored = beginChanges()) {
+            executeReaderQuery(readAllRecords);
+        }
+    }
+
+    private void executeReaderQuery(boolean readAllRecords) throws DataSetException {
         try {
 
             fireDataSetEvent( DataSetEvent.DataSetEventType.EXECUTE, true );
@@ -123,7 +129,12 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
     }
 
     protected boolean swappingData( int nRowCount ) throws DataSetException {
+        try (ChangeBatch ignored = beginChanges()) {
+            return readMoreRows(nRowCount);
+        }
+    }
 
+    private boolean readMoreRows(int nRowCount) throws DataSetException {
         try {
 
             if( dataReader != null && !dataReader.isEOF() ) {
@@ -135,11 +146,13 @@ public class ReaderDataSet<T> extends AbstractDataSetBase<T> {
 
                 realRowCount = data.size();
 
-                if( realRowCount > 0 ) {
-
-                    rows().addAll(data);
-
-                    fireRowEvent(INSERT, null, rows().get(rowIndex), rowIndex, realRowCount);
+                if (realRowCount > 0) {
+                    if (hasChangeListener())
+                        insertRows(data, InsertRowModeEnum.LAST, false);
+                    else {
+                        rows().addAll(data);
+                        fireRowEvent(INSERT, null, rows().get(rowIndex), rowIndex, realRowCount);
+                    }
                 }
 
                 return true;

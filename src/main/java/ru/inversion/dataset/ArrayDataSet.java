@@ -40,6 +40,9 @@ public class ArrayDataSet<T> extends AbstractDataSetBase<T> {
 
     @Override
     public void close() throws Exception {
-        rows().clear();
+        if (hasChangeListener())
+            clear();
+        else
+            rows().clear();
     }
 }

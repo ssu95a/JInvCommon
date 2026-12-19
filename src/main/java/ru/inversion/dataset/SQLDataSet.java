@@ -866,7 +866,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    /** {@inheritDoc} */
    @Override
    public synchronized void executeQuery( boolean fetchAllRows ) throws DataSetException {
+      try (ChangeBatch ignored = beginChanges()) {
+         executeDataQuery(fetchAllRows);
+      }
+   }
 
+   private void executeDataQuery(boolean fetchAllRows) throws DataSetException {
       try {
 
          fireDataSetEvent( DataSetEvent.DataSetEventType.EXECUTE, true );
@@ -1491,7 +1496,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    /** {@inheritDoc} */
    public void refreshCurrentRowFromDB( boolean refreshDependentData, Consumer<SQLDataSet> onNoDataFound ) throws DataSetException
    {
+      try (ChangeBatch ignored = beginChanges()) {
+         refreshRow(refreshDependentData, onNoDataFound);
+      }
+   }
 
+   private void refreshRow(boolean refreshDependentData, Consumer<SQLDataSet> onNoDataFound) throws DataSetException {
       final P row = getCurrentRow();
 
       if( row == null )
@@ -1560,9 +1570,11 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
 
    /** */
    public void refreshCurrentDependentData( ) {
-      P curRow = getCurrentRow( );
-      if( curRow != null )
-         fireRowEvent( REFRESH, curRow, curRow, getCurrentRowNum(), 1 );
+      try (ChangeBatch ignored = beginChanges()) {
+         P curRow = getCurrentRow();
+         if (curRow != null)
+            fireRowEvent(REFRESH, curRow, curRow, getCurrentRowNum(), 1);
+      }
    }
 
    /** */
@@ -1604,6 +1616,7 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
     */
    @Override
    public void close( ) throws DataSetException {
+      checkRowMutation();
 
       if( dataReader == null )
           detachDataReader();
@@ -1647,7 +1660,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
    }
 
    public boolean swappingData ( boolean fetchAllRows  ) throws DataSetException {
+      try (ChangeBatch ignored = beginChanges()) {
+         return readMoreRows(fetchAllRows);
+      }
+   }
 
+   private boolean readMoreRows(boolean fetchAllRows) throws DataSetException {
       try {
 
          final int nRowCount = fetchAllRows ? - 1 : U.<DataQueryModeEnum,Integer>decode (
@@ -1694,9 +1712,12 @@ public class SQLDataSet<P> extends AbstractDataSetBase<P> implements ISQLDataSet
 
                }
 
-               rows().addAll(data);
-
-               fireRowEvent( INSERT, null, rows().get(rowIndex), rowIndex, realRowCount );
+               if (hasChangeListener())
+                  insertRows(data, InsertRowModeEnum.LAST, false);
+               else {
+                  rows().addAll(data);
+                  fireRowEvent(INSERT, null, rows().get(rowIndex), rowIndex, realRowCount);
+               }
             }
 
             if( isSingleRow() )

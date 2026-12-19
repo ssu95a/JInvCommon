@@ -10,6 +10,8 @@ import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import static ru.inversion.dataset.DataSetChange.Kind.*;
+
 /**
  * Базовый класс с общей, для многих видов DataSet, функциональностью.
  * <p>
@@ -63,6 +65,9 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * Коллекция записей содержащихся в DataSet.
      */
 	final private List<P> rows;
+    private Consumer<DataSetChange<P>> changeListener;
+    private ChangeBatch changeBatch;
+
 
     /**
      * Текущий номер записи в DataSet.
@@ -140,6 +145,97 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
         this(null);
 	}
 
+    /**
+     * Устанавливает синхронного слушателя завершённых изменений строк и курсора.
+     * Передача null снимает подписку. Слушатель вызывается в потоке операции.
+     * Во время уведомления допустимо читать DataSet. Изменения напрямую через
+     * getRows() или переданную извне коллекцию не формируют события.
+     */
+    public final void setChangeListener(Consumer<DataSetChange<P>> listener) {
+        if (changeBatch != null)
+            throw new IllegalStateException("DataSet выполняет операцию");
+        changeListener = listener;
+    }
+
+    final boolean hasChangeListener() {
+        return changeListener != null;
+    }
+
+    final void checkRowMutation() {
+        if (changeBatch != null && changeBatch.inCallback)
+            throw new IllegalStateException("Нельзя менять строки DataSet из его обратного вызова");
+    }
+
+    final ChangeBatch beginChanges() {
+        checkRowMutation();
+        if (changeListener == null || changeBatch != null)
+            return null;
+        return changeBatch = new ChangeBatch();
+    }
+
+    private List<P> removedRows(int from, int to) {
+        if (changeBatch == null)
+            return null;
+        if (to == from + 1)
+            return Collections.singletonList(rows.get(from));
+        List<P> removed = new ArrayList<>(to - from);
+        for (int i = from; i < to; i++)
+            removed.add(rows.get(i));
+        return removed;
+    }
+
+    final class ChangeBatch implements AutoCloseable {
+        private List<DataSetChange.Range<P>> ranges;
+        private List<Runnable> notifications;
+        private boolean cursorChanged;
+        private boolean inCallback;
+
+        void range(DataSetChange.Kind kind, int from, int to, List<P> removed, int[] permutation) {
+            if (ranges == null)
+                ranges = new ArrayList<>();
+            ranges.add(new DataSetChange.Range<>(kind, from, to, removed, permutation));
+        }
+
+        void defer(Runnable notification) {
+            if (notifications == null)
+                notifications = new ArrayList<>();
+            notifications.add(notification);
+        }
+
+        @Override
+        public void close() {
+            Throwable failure = null;
+            inCallback = true;
+            try {
+                if (ranges != null || cursorChanged) {
+                    DataSetChange<P> event = new DataSetChange<>(ranges, getCurrentRowNum(), getCurrentRow());
+                    failure = deliver(null, () -> changeListener.accept(event));
+                }
+                if (notifications != null)
+                    for (Runnable notification : notifications)
+                        failure = deliver(failure, notification);
+            }
+            finally {
+                changeBatch = null;
+            }
+            if (failure != null)
+                throw new DataSetChange.NotificationException(failure);
+        }
+
+        private Throwable deliver(Throwable first, Runnable notification) {
+            try {
+                notification.run();
+            }
+            catch (RuntimeException | Error failure) {
+                if (first == null)
+                    return failure;
+                if (first != failure)
+                    first.addSuppressed(failure);
+            }
+            return first;
+        }
+    }
+
     /** */
 	protected List<P> rows( ) {
 		return rows;
@@ -174,18 +270,22 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      */
     @Override
 	public P removeCurrentRow( ) {
-        final int oldIndex = currentRowNum;
-        if( oldIndex < 0 || oldIndex >= rows.size() )
-            return null;
+        try (ChangeBatch ignored = beginChanges()) {
+            final int oldIndex = currentRowNum;
+            if( oldIndex < 0 || oldIndex >= rows.size() )
+                return null;
 
-        final P oldRow = rows.remove(oldIndex);
-        currentRowNum = rows.isEmpty() ? -1 : Math.min(oldIndex, rows.size() - 1);
-        final P newRow = currentRowNum < 0 ? null : rows.get(currentRowNum);
+            final P oldRow = rows.remove(oldIndex);
+            currentRowNum = rows.isEmpty() ? -1 : Math.min(oldIndex, rows.size() - 1);
+            final P newRow = currentRowNum < 0 ? null : rows.get(currentRowNum);
 
-        fireRowEvent(DataSetRowEvent.RowOperationEnum.DELETE, oldRow, null, oldIndex, 1);
-        fireNavigationEvent(oldRow, newRow, oldIndex, currentRowNum);
-        return oldRow;
-	}
+            if (changeBatch != null)
+                changeBatch.range(REMOVE, oldIndex, oldIndex + 1, Collections.singletonList(oldRow), null);
+            fireRowEvent(DataSetRowEvent.RowOperationEnum.DELETE, oldRow, null, oldIndex, 1);
+            fireNavigationEvent(oldRow, newRow, oldIndex, currentRowNum);
+            return oldRow;
+        }
+    }
 
 	/**
      * Обновление текущей записи в DataSet.
@@ -199,14 +299,18 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      */
     @Override
 	public P updateCurrentRow( P newRow ) {
-        final int index = currentRowNum;
-        if( index < 0 || index >= rows.size() )
-            return null;
+        try (ChangeBatch ignored = beginChanges()) {
+            final int index = currentRowNum;
+            if( index < 0 || index >= rows.size() )
+                return null;
 
-        final P oldRow = rows.set(index, newRow);
-        fireRowEvent(DataSetRowEvent.RowOperationEnum.UPDATE, oldRow, newRow, index, 1);
-        return oldRow;
-	}
+            final P oldRow = rows.set(index, newRow);
+            if (changeBatch != null)
+                changeBatch.range(UPDATE, index, index + 1, Collections.singletonList(oldRow), null);
+            fireRowEvent(DataSetRowEvent.RowOperationEnum.UPDATE, oldRow, newRow, index, 1);
+            return oldRow;
+        }
+    }
 
 	/** {@inheritDoc}  */
 	@Override
@@ -230,113 +334,133 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      */
     @Override
 	public void insertRows( List< P > newRows, InsertRowModeEnum insertMode, boolean doSetToCurrent ) {
-        if( newRows == null || newRows.isEmpty() )
-            return;
+        try (ChangeBatch ignored = beginChanges()) {
+            if( newRows == null || newRows.isEmpty() )
+                return;
 
-        final int oldIndex = currentRowNum;
-        final P oldRow = oldIndex >= 0 && oldIndex < rows.size() ? rows.get(oldIndex) : null;
-        final int position;
+            final int oldIndex = currentRowNum;
+            final P oldRow = oldIndex >= 0 && oldIndex < rows.size() ? rows.get(oldIndex) : null;
+            final int position;
 
-        if( rows.isEmpty() ) {
-            position = 0;
-        }
-        else {
-            switch( insertMode ) {
-                case FIRST:
-                    position = 0;
-                    break;
-                case LAST:
-                    position = rows.size();
-                    break;
-                case BEFORE_CURRENT:
-                    position = oldIndex >= 0 ? oldIndex : 0;
-                    break;
-                case AFTER_CURRENT:
-                    position = oldIndex >= 0 ? oldIndex + 1 : 0;
-                    break;
-                default:
-                    throw new IllegalArgumentException("Unknown insert mode: " + insertMode);
+            if( rows.isEmpty() ) {
+                position = 0;
             }
+            else {
+                switch( insertMode ) {
+                    case FIRST:
+                        position = 0;
+                        break;
+                    case LAST:
+                        position = rows.size();
+                        break;
+                    case BEFORE_CURRENT:
+                        position = oldIndex >= 0 ? oldIndex : 0;
+                        break;
+                    case AFTER_CURRENT:
+                        position = oldIndex >= 0 ? oldIndex + 1 : 0;
+                        break;
+                    default:
+                        throw new IllegalArgumentException("Unknown insert mode: " + insertMode);
+                }
+            }
+
+            int insertedCount = newRows.size();
+            rows.addAll(position, newRows);
+            if (changeBatch != null)
+                changeBatch.range(INSERT, position, position + insertedCount, null, null);
+            else
+                insertedCount = newRows.size();
+
+            if( doSetToCurrent )
+                currentRowNum = position;
+            else if( oldIndex >= 0 && position <= oldIndex )
+                currentRowNum = oldIndex + insertedCount;
+
+            fireRowEvent(DataSetRowEvent.RowOperationEnum.INSERT, null, changeBatch == null ? newRows.get(0) : rows.get(position), position, insertedCount);
+
+            if( doSetToCurrent && (oldIndex != position || oldRow != rows.get(position)) )
+                fireNavigationEvent(oldRow, rows.get(position), oldIndex, position);
         }
-
-        rows.addAll(position, newRows);
-
-        if( doSetToCurrent )
-            currentRowNum = position;
-        else if( oldIndex >= 0 && position <= oldIndex )
-            currentRowNum = oldIndex + newRows.size();
-
-        fireRowEvent(DataSetRowEvent.RowOperationEnum.INSERT, null, newRows.get(0), position, newRows.size());
-
-        if( doSetToCurrent && (oldIndex != position || oldRow != rows.get(position)) )
-            fireNavigationEvent(oldRow, rows.get(position), oldIndex, position);
-	}
+    }
 
     /** {@inheritDoc} */
     @Override
     public <A> int removeRows( BiPredicate<P, A> predicat, A arg2 ) {
-        if( predicat == null || rows.isEmpty() )
-            return 0;
+        try (ChangeBatch ignored = beginChanges()) {
+            if( predicat == null || rows.isEmpty() )
+                return 0;
 
-        // Вычисляем набор удаляемых позиций до первого изменения коллекции.
-        final int size = rows.size();
-        final boolean[] remove = new boolean[size];
-        int removeCount = 0;
-        for( int i = 0; i < size; i++ ) {
-            if( predicat.test(rows.get(i), arg2) ) {
-                remove[i] = true;
-                removeCount++;
+            // Вычисляем набор удаляемых позиций до первого изменения коллекции.
+            final int size = rows.size();
+            final boolean[] remove = new boolean[size];
+            int removeCount = 0;
+            if (changeBatch != null)
+                changeBatch.inCallback = true;
+            try {
+                for (int i = 0; i < size; i++) {
+                    if (predicat.test(rows.get(i), arg2)) {
+                        remove[i] = true;
+                        removeCount++;
+                    }
+                }
             }
-        }
+            finally {
+                if (changeBatch != null)
+                    changeBatch.inCallback = false;
+            }
 
-        if( removeCount == 0 )
-            return 0;
-        if( removeCount == size ) {
-            clear();
+            if( removeCount == 0 )
+                return 0;
+            if( removeCount == size ) {
+                clear();
+                return removeCount;
+            }
+
+            final int oldIndex = currentRowNum;
+            final P oldRow = oldIndex >= 0 && oldIndex < size ? rows.get(oldIndex) : null;
+            int selectedIndex = -1;
+            if( oldIndex >= 0 && oldIndex < size ) {
+                if( !remove[oldIndex] ) {
+                    selectedIndex = oldIndex;
+                }
+                else {
+                    // Если текущая строка удалена, выбираем следующую, иначе предыдущую.
+                    for( int i = oldIndex + 1; i < size && selectedIndex < 0; i++ )
+                        if( !remove[i] ) selectedIndex = i;
+                    for( int i = oldIndex - 1; i >= 0 && selectedIndex < 0; i-- )
+                        if( !remove[i] ) selectedIndex = i;
+                }
+            }
+
+            // Удаляем непрерывными диапазонами с конца, не используя equals().
+            // События DELETE содержат действительные индексы и размеры диапазонов.
+            currentRowNum = selectedIndex;
+            for( int end = size - 1; end >= 0; ) {
+                if( !remove[end] ) {
+                    end--;
+                    continue;
+                }
+                int start = end;
+                while( start > 0 && remove[start - 1] )
+                    start--;
+
+                final int count = end - start + 1;
+                final P removedRow = count == 1 ? rows.get(start) : null;
+                List<P> removed = removedRows(start, end + 1);
+                rows.subList(start, end + 1).clear();
+                if (changeBatch != null)
+                    changeBatch.range(REMOVE, start, end + 1, removed, null);
+                if( currentRowNum > end )
+                    currentRowNum -= count;
+                fireRowEvent(DataSetRowEvent.RowOperationEnum.DELETE, removedRow, null, start, count);
+                end = start - 1;
+            }
+
+            final P newRow = currentRowNum < 0 ? null : rows.get(currentRowNum);
+            if( oldIndex >= 0 && (oldIndex != currentRowNum || oldRow != newRow) )
+                fireNavigationEvent(oldRow, newRow, oldIndex, currentRowNum);
             return removeCount;
         }
-
-        final int oldIndex = currentRowNum;
-        final P oldRow = oldIndex >= 0 && oldIndex < size ? rows.get(oldIndex) : null;
-        int selectedIndex = -1;
-        if( oldIndex >= 0 && oldIndex < size ) {
-            if( !remove[oldIndex] ) {
-                selectedIndex = oldIndex;
-            }
-            else {
-                // Если текущая строка удалена, выбираем следующую, иначе предыдущую.
-                for( int i = oldIndex + 1; i < size && selectedIndex < 0; i++ )
-                    if( !remove[i] ) selectedIndex = i;
-                for( int i = oldIndex - 1; i >= 0 && selectedIndex < 0; i-- )
-                    if( !remove[i] ) selectedIndex = i;
-            }
-        }
-
-        // Удаляем непрерывными диапазонами с конца, не используя equals().
-        // События DELETE содержат действительные индексы и размеры диапазонов.
-        currentRowNum = selectedIndex;
-        for( int end = size - 1; end >= 0; ) {
-            if( !remove[end] ) {
-                end--;
-                continue;
-            }
-            int start = end;
-            while( start > 0 && remove[start - 1] )
-                start--;
-
-            final int count = end - start + 1;
-            final P removedRow = count == 1 ? rows.get(start) : null;
-            rows.subList(start, end + 1).clear();
-            if( currentRowNum > end )
-                currentRowNum -= count;
-            fireRowEvent(DataSetRowEvent.RowOperationEnum.DELETE, removedRow, null, start, count);
-            end = start - 1;
-        }
-
-        final P newRow = currentRowNum < 0 ? null : rows.get(currentRowNum);
-        if( oldIndex >= 0 && (oldIndex != currentRowNum || oldRow != newRow) )
-            fireNavigationEvent(oldRow, newRow, oldIndex, currentRowNum);
-        return removeCount;
     }
 
     /*
@@ -475,24 +599,29 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      */
 	@Override
 	public void clear( ) {
+        try (ChangeBatch ignored = beginChanges()) {
 
-        int rowCount = this.rows( ).size( );
+            int rowCount = this.rows( ).size( );
 
-		if( rowCount > 0 ) {
+            if( rowCount > 0 ) {
 
-			int	oldRowNum = getCurrentRowNum( );
-			P oldRow	  = getCurrentRow( );
+                int oldRowNum = getCurrentRowNum( );
+                P oldRow      = getCurrentRow( );
 
-			rows.clear();
+                List<P> removed = removedRows(0, rowCount);
+                rows.clear();
+                if (changeBatch != null)
+                    changeBatch.range(REMOVE, 0, rowCount, removed, null);
 
-			currentRowNum = -1;
+                currentRowNum = -1;
 
-			if( oldRow != null )
-				fireNavigationEvent( oldRow, null, oldRowNum, -1 );
+                if( oldRow != null || changeBatch != null && oldRowNum >= 0 )
+                    fireNavigationEvent( oldRow, null, oldRowNum, -1 );
 
-			fireRowEvent( DataSetRowEvent.RowOperationEnum.DELETE, null, null, -1, rowCount );
-		}
-	}
+                fireRowEvent( DataSetRowEvent.RowOperationEnum.DELETE, null, null, -1, rowCount );
+            }
+        }
+    }
 
 	/** {@inheritDoc}  */
 	@Override
@@ -571,6 +700,11 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 	/** {@inheritDoc}  */
 	@Override
 	public boolean setCurrentRow( P row ) {
+        if (hasChangeListener() && row != null && row != getCurrentRow()) {
+            for (int i = 0; i < rows.size(); i++)
+                if (rows.get(i) == row)
+                    return setCurrentRowNum(i);
+        }
 
 		if( row != null ) {
 
@@ -591,25 +725,21 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * В случае успеха формируется событие навигации.
      */
 	@Override
-	public boolean setCurrentRowNum( int rowNum ) {
+    public boolean setCurrentRowNum( int rowNum ) {
+        if (rowNum < 0 || rowNum >= rows().size())
+            return false;
+        if (currentRowNum == rowNum)
+            return true;
 
-		if( !rows().isEmpty() && rowNum >= 0 && rows().size() > rowNum ) {
-
-			if( currentRowNum != rowNum ) {
-
-				P oldCurrentRow	 = getCurrentRow();
-				int	oldCurrentRowNum = currentRowNum;
-
-				P currentRow		 = rows().get(rowNum);
-
-				currentRowNum        = rowNum;
-
-				fireNavigationEvent( oldCurrentRow, currentRow, oldCurrentRowNum, currentRowNum );
-			}
-			return true;
-		}
-		return false;
-	}
+        try (ChangeBatch ignored = beginChanges()) {
+            int oldRowNum = currentRowNum;
+            P oldRow = getCurrentRow();
+            P row = rows().get(rowNum);
+            currentRowNum = rowNum;
+            fireNavigationEvent(oldRow, row, oldRowNum, rowNum);
+        }
+        return true;
+    }
 
     /*
 
@@ -663,7 +793,21 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
 	 * @see IDataSetListener
 	 */
 	protected void fireDataSetEvent( DataSetEvent.DataSetEventType eventType, boolean before ) {
-		dataSetListeners.fire( new DataSetEvent( this, eventType, before ) );
+        if (changeBatch == null)
+            dataSetListeners.fire(new DataSetEvent(this, eventType, before));
+        else if (!dataSetListeners.isEmpty()) {
+            if (!before)
+                changeBatch.defer(() -> dataSetListeners.fire(new DataSetEvent(this, eventType, false)));
+            else {
+                changeBatch.inCallback = true;
+                try {
+                    dataSetListeners.fire(new DataSetEvent(this, eventType, true));
+                }
+                finally {
+                    changeBatch.inCallback = false;
+                }
+            }
+        }
 	}
 
 	/** {@inheritDoc} */
@@ -690,7 +834,14 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * @see IDataSetNavigationListener
      */
 	protected void fireNavigationEvent( P oldRow, P newRow, int oldRowIndex, int newRowIndex ) {
-		navigationListeners.fire( new DataSetNavigationEvent<>( this, oldRow, newRow, oldRowIndex, newRowIndex ) );
+        if (changeBatch == null)
+            navigationListeners.fire(new DataSetNavigationEvent<>(this, oldRow, newRow, oldRowIndex, newRowIndex));
+        else {
+            changeBatch.cursorChanged = true;
+            if (!navigationListeners.isEmpty())
+                changeBatch.defer(() -> navigationListeners.fire(
+                        new DataSetNavigationEvent<>(this, oldRow, newRow, oldRowIndex, newRowIndex)));
+        }
 	}
 
 	/**
@@ -713,7 +864,11 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
      * @see IDataSetRowListener
      */
 	protected void fireRowEvent( DataSetRowEvent.RowOperationEnum rowOperation, P oldRow, P newRow, int rowIndex, int rowCount ) {
-		dataSetRowListeners.fire( new DataSetRowEvent<>( this, rowOperation, oldRow, newRow, rowIndex, rowCount ) );
+        if (changeBatch == null)
+            dataSetRowListeners.fire(new DataSetRowEvent<>(this, rowOperation, oldRow, newRow, rowIndex, rowCount));
+        else if (!dataSetRowListeners.isEmpty())
+            changeBatch.defer(() -> dataSetRowListeners.fire(
+                    new DataSetRowEvent<>(this, rowOperation, oldRow, newRow, rowIndex, rowCount)));
 	}
 
 
@@ -747,6 +902,13 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
     public void sort( Comparator< P > comparator ) {
         if( comparator == null )
             return;
+
+        if (hasChangeListener()) {
+            try (ChangeBatch ignored = beginChanges()) {
+                sortWithPermutation(comparator);
+            }
+            return;
+        }
 
         final List<P> items = rows();
         final int oldIndex = currentRowNum;
@@ -789,6 +951,79 @@ public abstract class AbstractDataSetBase<P> extends AbstractDSBase<P> implement
         if( newIndex != oldIndex )
             fireNavigationEvent(currentRow, newIndex < 0 ? null : currentRow, oldIndex, newIndex);
     }
+
+    private void sortWithPermutation(Comparator<P> comparator) {
+        final int size = rows.size();
+        if (size < 2)
+            return;
+
+        int[] order = new int[size];
+        int[] positions = new int[size];
+        for (int i = 0; i < size; i++)
+            order[i] = i;
+
+        changeBatch.inCallback = true;
+        try {
+            sortIndices(order, positions, 0, size, comparator);
+        }
+        finally {
+            changeBatch.inCallback = false;
+        }
+        boolean reordered = false;
+        for (int i = 0; i < size; i++) {
+            positions[order[i]] = i;
+            reordered |= order[i] != i;
+        }
+        if (!reordered)
+            return;
+
+        // Применяем циклы перестановки на месте. order служит также меткой посещения.
+        for (int i = 0; i < size; i++) {
+            if (order[i] == i)
+                continue;
+            P saved = rows.get(i);
+            int index = i;
+            while (order[index] != i) {
+                int next = order[index];
+                rows.set(index, rows.get(next));
+                order[index] = index;
+                index = next;
+            }
+            rows.set(index, saved);
+            order[index] = index;
+        }
+
+        int oldIndex = currentRowNum;
+        if (oldIndex >= 0)
+            currentRowNum = positions[oldIndex];
+        changeBatch.range(PERMUTE, 0, size, null, positions);
+        if (currentRowNum != oldIndex) {
+            P row = rows.get(currentRowNum);
+            fireNavigationEvent(row, row, oldIndex, currentRowNum);
+        }
+    }
+
+    /** Стабильная сортировка индексов. Компаратор выполняется до изменения списка. */
+    private void sortIndices(int[] order, int[] buffer, int from, int to, Comparator<P> comparator) {
+        if (to - from < 2)
+            return;
+        int middle = from + (to - from) / 2;
+        sortIndices(order, buffer, from, middle, comparator);
+        sortIndices(order, buffer, middle, to, comparator);
+        if (comparator.compare(rows.get(order[middle - 1]), rows.get(order[middle])) <= 0)
+            return;
+
+        System.arraycopy(order, from, buffer, from, to - from);
+        int left = from;
+        int right = middle;
+        for (int i = from; i < to; i++) {
+            if (right == to || left < middle && comparator.compare(rows.get(buffer[left]), rows.get(buffer[right])) <= 0)
+                order[i] = buffer[left++];
+            else
+                order[i] = buffer[right++];
+        }
+    }
+
 
 	/** {@inheritDoc} */
     @Override
