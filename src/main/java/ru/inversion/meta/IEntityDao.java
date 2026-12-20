@@ -14,6 +14,19 @@ public interface IEntityDao<T, ID extends Serializable> {
     /** */
     default T getById( ID id ) { return getById( id, false );}
 
+    /**
+     * Загружает сущность по полному первичному ключу. Ключи карты — имена
+     * Java-свойств PK. Каждое свойство PK должно иметь значение, отличное от null.
+     * Возвращает null, если запись отсутствует.
+     *
+     * @throws IllegalArgumentException если ключ отсутствует или состав ключа некорректен
+     * @throws IllegalStateException если для сущности не описан PK
+     * @throws UnsupportedOperationException если реализация не поддерживает поиск по карте
+     */
+    default T getByKey( Map<String, ?> key ) {
+        throw new UnsupportedOperationException("getByKey");
+    }
+
     /** */
     default T get( T entity ) { return get( entity, false );}
 

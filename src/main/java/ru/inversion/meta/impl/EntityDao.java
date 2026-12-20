@@ -69,6 +69,43 @@ public class EntityDao<P,ID extends Serializable> implements IEntityDao<P,ID> {
         return null;
     }
 
+    /** {@inheritDoc} */
+    @Override
+    public P getByKey( Map<String, ?> key ) {
+
+        if( key == null )
+            throw new IllegalArgumentException("'key' is null");
+
+        List<IEntityProperty<P, ?>> idList = metaData.getIDList();
+        if( idList == null || idList.isEmpty() )
+            throw new IllegalStateException("PK list is empty for entity " + metaData.getEntityClass().getName());
+
+        if( key.size() != idList.size() )
+            throw new IllegalArgumentException("Expected exactly " + idList.size() + " PK properties");
+
+        Map<String, ?> values = new HashMap<>(key);
+        for( IEntityProperty<P, ?> property : idList ) {
+            String name = property.getPropertyName();
+            if( !values.containsKey(name) )
+                throw new IllegalArgumentException("Missing PK property: " + name);
+            if( values.get(name) == null )
+                throw new IllegalArgumentException("Null PK property: " + name);
+        }
+
+        // Загрузчик принимает скаляр для простого PK и карту для составного.
+        Object id = idList.size() == 1 ? values.get(idList.get(0).getPropertyName()) : values;
+        try {
+            if( loadByIDWork == null )
+                loadByIDWork = new Work_LoadById<P, Object>(metaData, taskContext, true);
+
+            return (P)loadByIDWork.execute(id);
+        }
+        catch( Exception ex ) {
+            DAOException.throwOnLoadInstance("getByKey", metaData.getEntityClass(), ex);
+        }
+        return null;
+    }
+
     /** */
     @Override
     public P get( P entity, boolean lock) {
