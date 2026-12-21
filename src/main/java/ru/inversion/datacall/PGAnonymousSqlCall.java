@@ -22,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -36,7 +37,9 @@ import java.util.function.Supplier;
 
 import static javax.persistence.ParameterMode.IN;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.NAMED_PARAMETER;
+import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.OPERATOR;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.QUOTED_IDENTIFIER;
+import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.SYMBOL;
 import static ru.inversion.dataset.parser.lexer.SqlScanner.Kind.WORD;
 import static ru.inversion.datacall.PGAnonymousSqlValues.JSON;
 
@@ -53,6 +56,8 @@ import static ru.inversion.datacall.PGAnonymousSqlValues.JSON;
  * Для STRUCT указывается имя составного типа, для ARRAY — например
  * {@code int4[]}, {@code _int4} или {@code schema.record_type[]}.
  * JSON_STRUCT и JSON_ARRAY передаются в пользовательский блок как varchar.
+ * При наличии OUT-параметров {@code RETURN;} завершает пользовательский блок,
+ * после чего обёртка передаёт текущие значения параметров.
  */
 public class PGAnonymousSqlCall implements IDataCall {
 
@@ -61,6 +66,7 @@ public class PGAnonymousSqlCall implements IDataCall {
     private static final String PGV_GET = "pgv_get(" + PGV_SLOT + ", NULL::jsonb, true)";
     private static final String PGV_REMOVE = "pgv_remove(" + PGV_SLOT + ")";
     private static final String OUTER_LABEL = "jinv_outer";
+    private static final String BODY_LABEL = OUTER_LABEL + "_body";
     private static final String DO_TAG = "$jinv_do$";
 
     /** Данные параметра */
@@ -138,6 +144,7 @@ public class PGAnonymousSqlCall implements IDataCall {
 
         Set<String> identifiers = new HashSet<>();
         identifiers.add("found");
+        boolean hasReturnWord = false;
 
         for( Token token : tokens )
         {
@@ -157,10 +164,14 @@ public class PGAnonymousSqlCall implements IDataCall {
             if( identifier.equals(OUTER_LABEL) || identifier.startsWith(OUTER_LABEL + "_") )
                 throw new CallException(Tags.PRODUCT_LABEL + "Reserved PL/pgSQL identifier: " + identifier + ", in script source" );
 
+            if( token.kind() == WORD && identifier.equals("return") )
+                hasReturnWord = true;
             identifiers.add( identifier );
         }
 
-        String block = replaceParameters( source, tokens, identifiers );
+        BitSet earlyReturns = hasReturnWord && parameters.values().stream().anyMatch(p -> p.metadata.isOut())
+                ? findEarlyReturns(source, tokens) : null;
+        String block = replaceParameters(source, tokens, identifiers, earlyReturns);
 
         for( Parameter parameter : parameters.values() )
         {
@@ -175,7 +186,7 @@ public class PGAnonymousSqlCall implements IDataCall {
         StringBuilder sql = jdbcHeader(bound);
 
         declarationsOffset = sql.length();
-        appendJdbcBody(sql, block, bound);
+        appendJdbcBody(sql, block, bound, earlyReturns != null);
         preparedSql = sql.toString();
     }
 
@@ -204,7 +215,7 @@ public class PGAnonymousSqlCall implements IDataCall {
     }
 
     /** */
-    private String replaceParameters(String source, List<Token> tokens, Set<String> identifiers)
+    private String replaceParameters(String source, List<Token> tokens, Set<String> identifiers, BitSet earlyReturns)
     {
         StringBuilder result = new StringBuilder( source.length() );
 
@@ -212,8 +223,9 @@ public class PGAnonymousSqlCall implements IDataCall {
 
         int position = 0;
 
-        for( Token token : tokens )
+        for( int index = 0; index < tokens.size(); index++ )
         {
+            Token token = tokens.get(index);
             switch (token.kind())
             {
                 case NAMED_PARAMETER:
@@ -238,6 +250,12 @@ public class PGAnonymousSqlCall implements IDataCall {
                 case PARAMETERIZE_ON:
                     result.append( source, token.start(), token.end() );
                     continue;
+                case WORD:
+                    if( earlyReturns != null && earlyReturns.get(index) )
+                        result.append("EXIT ").append(BODY_LABEL);
+                    else
+                        result.append(source, token.start(), token.end());
+                    break;
                 default:
                     result.append( source, token.start(), token.end() );
             }
@@ -252,6 +270,76 @@ public class PGAnonymousSqlCall implements IDataCall {
             result.append("\n;");
 
         return result.toString();
+    }
+
+    /** Ищет RETURN без выражения только в начале PL/pgSQL-оператора. */
+    private static BitSet findEarlyReturns(String source, List<Token> tokens) {
+        BitSet returns = null;
+        Token statement = null;
+        int depth = 0;
+        boolean declaring = false;
+
+        for( int index = 0; index < tokens.size(); index++ ) {
+            Token token = tokens.get(index);
+            if( token.kind().isTrivia() )
+                continue;
+            if( matchesSymbol(source, token, "(") || matchesSymbol(source, token, "[") )
+                depth++;
+            if( matchesSymbol(source, token, ")") || matchesSymbol(source, token, "]") )
+                depth--;
+
+            if( statement == null ) {
+                if( token.isWord(source, "declare") ) {
+                    declaring = true;
+                    continue;
+                }
+                if( token.isWord(source, "begin") ) {
+                    declaring = false;
+                    continue;
+                }
+                if( !declaring ) {
+                    if( token.isWord(source, "else") || token.isWord(source, "loop") )
+                        continue;
+                    if( token.isWord(source, "return") && endsStatement(source, tokens, index + 1) ) {
+                        if( returns == null )
+                            returns = new BitSet();
+                        returns.set(index);
+                    }
+                }
+                statement = token;
+            }
+
+            if( depth == 0 && (matchesSymbol(source, token, ";")
+                    || (matchesSymbol(source, statement, "<<") && matchesSymbol(source, token, ">>"))
+                    || (!declaring && startsControlBody(source, statement, token))) )
+                statement = null;
+        }
+
+        return returns;
+    }
+
+    /** Границы веток и циклов PL/pgSQL. */
+    private static boolean startsControlBody(String source, Token statement, Token token) {
+        if( token.isWord(source, "then") )
+            return statement.isWord(source, "if") || statement.isWord(source, "elsif")
+                    || statement.isWord(source, "elseif") || statement.isWord(source, "case")
+                    || statement.isWord(source, "when") || statement.isWord(source, "exception");
+        if( token.isWord(source, "loop") )
+            return statement.isWord(source, "for") || statement.isWord(source, "foreach")
+                    || statement.isWord(source, "while");
+        return false;
+    }
+
+    private static boolean endsStatement(String source, List<Token> tokens, int index) {
+        while( index < tokens.size() && tokens.get(index).kind().isTrivia() )
+            index++;
+        return index == tokens.size() || matchesSymbol(source, tokens.get(index), ";");
+    }
+
+    private static boolean matchesSymbol(String source, Token token, String symbol) {
+        return token.end() - token.start() == symbol.length()
+                && (token.kind() == SYMBOL || token.kind() == OPERATOR)
+                && source.startsWith(symbol, token.start());
     }
 
     /** */
@@ -411,9 +499,14 @@ public class PGAnonymousSqlCall implements IDataCall {
 
 
     /** */
-    private void appendJdbcBody(StringBuilder sql, String block, Parameter[] bound)
+    private void appendJdbcBody(StringBuilder sql, String block, Parameter[] bound, boolean hasEarlyReturns)
     {
-        sql.append("BEGIN\n").append(block).append('\n');
+        sql.append("BEGIN\n");
+        if( hasEarlyReturns )
+            sql.append("<<").append(BODY_LABEL).append(">>\nBEGIN\n");
+        sql.append(block).append('\n');
+        if( hasEarlyReturns )
+            sql.append("END ").append(BODY_LABEL).append(";\n");
 
         if( outputCount > 0 )
         {

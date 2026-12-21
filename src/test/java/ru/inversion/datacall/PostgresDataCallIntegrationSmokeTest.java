@@ -69,6 +69,46 @@ class PostgresDataCallIntegrationSmokeTest {
     }
 
     @Test
+    void directEarlyReturnPublishesCurrentOutAndInoutValues() throws Exception {
+        withContext(true, tc -> {
+            CallStatement block = CallBuilder.NEW().lang(LangEnum.PL_pgSQL)
+                    .sql("BEGIN\n"
+                            + "  IF :mode = 0 THEN RETURN; END IF;\n"
+                            + "  :balance := :balance + 1;\n"
+                            + "  BEGIN\n"
+                            + "    IF :mode = 1 THEN\n"
+                            + "      :answer := 42;\n"
+                            + "      RETURN /* завершение вложенного блока */;\n"
+                            + "    END IF;\n"
+                            + "    IF :mode = 2 THEN RAISE EXCEPTION 'проверка обработчика'; END IF;\n"
+                            + "  EXCEPTION WHEN raise_exception THEN\n"
+                            + "    :answer := 84;\n"
+                            + "    RETURN;\n"
+                            + "  END;\n"
+                            + "  CASE :mode WHEN 3 THEN\n"
+                            + "    FOR i IN 1..1 LOOP :answer := 126; RETURN; END LOOP;\n"
+                            + "  ELSE NULL; END CASE;\n"
+                            + "  :answer := 99;\n"
+                            + "END;")
+                    .parameter(IN, "mode", Types.INTEGER, null, Integer.class, null, false)
+                    .parameter(INOUT, "balance", Types.INTEGER, null, Integer.class, null, false)
+                    .parameter(OUT, "answer", Types.INTEGER, null, Integer.class, null, false)
+                    .build();
+
+            try (IDataCall call = new PGAnonymousSqlCall(tc, block, null, "early_return", false)) {
+                Integer[] answers = {null, 42, 84, 126, 99};
+                for (int mode = 0; mode < answers.length; mode++) {
+                    call.setParameter("mode", mode);
+                    call.setParameter("balance", 10);
+                    call.execute();
+                    assertEquals(answers[mode], call.getParameter("answer"));
+                    assertEquals(mode == 0 ? 10 : 11, call.getParameter("balance"));
+                }
+            }
+        });
+    }
+
+    @Test
     void directLegacyVarcharArrayAliasAcceptsFlatInput() throws Exception {
         withContext(true, tc -> {
             try (Statement statement = tc.getConnection().createStatement()) {

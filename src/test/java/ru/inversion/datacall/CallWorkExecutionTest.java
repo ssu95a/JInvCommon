@@ -213,6 +213,49 @@ class CallWorkExecutionTest {
     }
 
     @Test
+    void postgresDirectCallRewritesOnlyStandaloneReturnsWithOutputs() throws Exception {
+        String source = "<<local_block>>\nDECLARE\n return integer;\nBEGIN\n"
+                + "  PERFORM 'RETURN;', $$ RETURN; $$; -- RETURN;\n"
+                + "  PERFORM 1 AS return;\n"
+                + "  PERFORM 1 AS \"return\";\n"
+                + "  PERFORM begin return;\n"
+                + "  PERFORM loop return;\n"
+                + "  return := 7;\n"
+                + "  IF (CASE WHEN true THEN true ELSE false END) THEN RETURN /* досрочно */; END IF;\n"
+                + "  FOR i IN 1..1 LOOP RETURN; END LOOP;\n"
+                + "  RETURN;\n"
+                + "END local_block;";
+        String sql = preparedAnonymousSql(source, true);
+
+        assertTrue(sql.contains("<<jinv_outer_body>>\nBEGIN\n<<local_block>>"), sql);
+        assertTrue(sql.contains("THEN EXIT jinv_outer_body /* досрочно */;"), sql);
+        assertTrue(sql.contains("LOOP EXIT jinv_outer_body; END LOOP;\n  EXIT jinv_outer_body;"), sql);
+        assertTrue(sql.contains("END jinv_outer_body;\nPERFORM pgv_set("), sql);
+        assertTrue(sql.contains("DECLARE\n return integer;"), sql);
+        assertTrue(sql.contains("PERFORM 'RETURN;', $$ RETURN; $$; -- RETURN;"), sql);
+        assertTrue(sql.contains("PERFORM 1 AS return;"), sql);
+        assertTrue(sql.contains("PERFORM 1 AS \"return\";"), sql);
+        assertTrue(sql.contains("PERFORM begin return;"), sql);
+        assertTrue(sql.contains("PERFORM loop return;"), sql);
+        assertTrue(sql.contains("return := 7;"), sql);
+        assertTrue(preparedAnonymousSql("BEGIN RETURN; END;", false).contains("BEGIN RETURN; END;"));
+        assertFalse(preparedAnonymousSql("BEGIN PERFORM 1 AS return; END;", true).contains("jinv_outer_body"));
+    }
+
+    private static String preparedAnonymousSql(String sql, boolean withOutput) throws Exception {
+        CallBuilder builder = CallBuilder.NEW().sql(sql).lang(LangEnum.PL_pgSQL);
+        if (withOutput)
+            builder.parameter(OUT, "answer", Types.INTEGER, null, Integer.class, null, false);
+
+        try (IDataCall call = new PGAnonymousSqlCall(taskContext(new JdbcScenario().connection()),
+                builder.build(), null, "earlyReturn")) {
+            Field field = PGAnonymousSqlCall.class.getDeclaredField("preparedSql");
+            field.setAccessible(true);
+            return (String)field.get(call);
+        }
+    }
+
+    @Test
     void postgresDirectCallReplacesOnlyDeclarationsWhenAnInferredTypeChanges() {
         JdbcScenario jdbc = new JdbcScenario();
         jdbc.autoCommit = false;
