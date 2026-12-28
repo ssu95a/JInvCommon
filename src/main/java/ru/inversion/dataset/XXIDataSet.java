@@ -9,6 +9,7 @@ import ru.inversion.dataset.impl.XXIDsMarkerDao;
 import ru.inversion.dataset.mark.IMarkable;
 import ru.inversion.dataset.mark.MarkDescriptor;
 import ru.inversion.dataset.mark.MarkModeEnum;
+import ru.inversion.db.dialect.SqlDialect;
 import ru.inversion.property.IProperty;
 import ru.inversion.tc.TaskContext;
 import ru.inversion.utils.*;
@@ -955,14 +956,25 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
         final private List<String> predicatList;
         final private String       aggrTable;
 
-        private JDBCDataReader<Map<String,Object>> dataReader;
-        private PreparedSql preparedSql;
-        private DataSetSelectBuilder aggregateSourceBuilder;
+        private final AggrRSMapper rowMapper;
+        private AggregatePlan plan;
 
         private final IDataSetListener refreshListener;
         private final IDataSetMarkListener markListener;
-        private final IProperty.ChangeListener<Boolean> readerInvalidationListener;
-        private boolean closed;
+        private final IProperty.ChangeListener<Boolean> planInvalidationListener;
+        private volatile boolean closed;
+
+        private final class AggregatePlan {
+            private final SqlDialect dialect;
+            private final PreparedSql sql;
+            private final DataSetSelectBuilder source;
+
+            private AggregatePlan(SqlDialect dialect, PreparedSql sql, DataSetSelectBuilder source) {
+                this.dialect = dialect;
+                this.sql = sql;
+                this.source = source;
+            }
+        }
 
         /** */
         public MarkAggregator(
@@ -977,6 +989,7 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
             this.predicatList = Collections.unmodifiableList(
                     new ArrayList<>(predicatList));
             this.aggrTable = aggrTable;
+            this.rowMapper = AggrRSMapper.forAggregates(this.aggrList);
 
             refreshListener = refreshOnExecute
                     ? (IDataSetListener)(DataSetEvent e) -> {
@@ -1011,14 +1024,14 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
             };
             XXIDataSet.this.addMarkDataSetListener(markListener);
 
-            readerInvalidationListener =
+            planInvalidationListener =
                     (property, oldValue, newValue) -> {
                         if( Boolean.TRUE.equals(newValue) )
-                            invalidateReader();
+                            invalidatePlan();
                     };
 
             XXIDataSet.this.needReCreateReader.addListener(
-                    readerInvalidationListener);
+                    planInvalidationListener);
 
 
         }
@@ -1029,44 +1042,26 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
                         "Marked aggregator is closed");
         }
 
-        private void invalidateReader() {
-            JDBCDataReader<Map<String,Object>> reader = dataReader;
-            dataReader = null;
-            preparedSql = null;
-            aggregateSourceBuilder = null;
-
-            if( reader == null )
-                return;
-
-            try {
-                reader.close();
-            }
-            catch( DataSetException ex ) {
-                throw new RuntimeException(
-                        Tags.PRODUCT_LABEL
-                                + "Error closing marked aggregator reader",
-                        ex);
-            }
+        private synchronized void invalidatePlan() {
+            plan = null;
         }
 
-        /** */
-        private void prepareReader( ) {
+        /** План используется целиком даже при инвалидировании во время чтения. */
+        private synchronized AggregatePlan preparePlan(SqlDialect dialect) {
+            requireOpen();
+            if( plan != null && plan.dialect == dialect )
+                return plan;
 
-            if( dataReader != null )
-                return;
-
+            PreparedSql sql;
+            DataSetSelectBuilder source = null;
             if( S.isNullOrEmpty(aggrTable) ) {
-                aggregateSourceBuilder =
-                        createMarkedAggregateSourceBuilder(
-                                predicatList,
-                                getTaskContextForUse().dialect()
-                        );
+                source = createMarkedAggregateSourceBuilder(predicatList, dialect);
 
-                preparedSql = prepareAggregateSql(
+                sql = prepareAggregateSql(
                         aggrList,
-                        aggregateSourceBuilder,
+                        source,
                         aggregateOuterAlias(getQueryAlias()),
-                        getTaskContextForUse().dialect()
+                        dialect
                 );
             }
             else
@@ -1077,15 +1072,15 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
 
                 predicates.add( markedRowPredicate(aggrTable + ".") );
 
-                preparedSql = prepareAggregateTableSql(
+                sql = prepareAggregateTableSql(
                     aggrList,
                     aggrTable,
                     predicates,
-                    getTaskContextForUse().dialect()
+                    dialect
                 );
             }
 
-            dataReader = new JDBCDataReader<>( getTaskContextForUse().getConnection(), preparedSql, AggrRSMapper.forAggregates(aggrList), null, false );
+            return plan = new AggregatePlan(dialect, sql, source);
         }
 
         /** */
@@ -1116,23 +1111,22 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
 
             values = null;
 
-            prepareReader();
+            TaskContext tc = getTaskContextForUse();
+            AggregatePlan currentPlan = preparePlan(tc.dialect());
+            Map<String,Object> result;
+            try( JDBCDataReader<Map<String,Object>> reader =
+                    new JDBCDataReader<>(tc.getConnection(), currentPlan.sql, rowMapper, null, false) ) {
+                reader.executeQuery(
+                        currentPlan.source == null
+                                ? PreparedSqlValues.jdbc(currentPlan.sql, mainSqlParameters)
+                                : aggregateJdbcValues(currentPlan.sql, currentPlan.source, mainSqlParameters)
+                );
+                result = reader.getNextPage(1).get(0);
+            }
 
-            dataReader.executeQuery(
-                    aggregateSourceBuilder == null
-                            ? PreparedSqlValues.jdbc(
-                                    preparedSql,
-                                    mainSqlParameters)
-                            : aggregateJdbcValues(
-                                    preparedSql,
-                                    aggregateSourceBuilder,
-                                    mainSqlParameters)
-            );
-
-            values = (Map<String,Object>)dataReader
-                    .getNextPage(1)
-                    .get(0);
-
+            if( closed )
+                return;
+            values = result;
             listeners.fire(
                     (IAggregatorListener l)->l.change(this));
         }
@@ -1151,25 +1145,19 @@ public class XXIDataSet<T> extends SQLDataSet<T> implements IXXIDataSet<T> {
         /** */
         @Override
         public void close() throws DataSetException {
-            if( closed )
-                return;
-
-            closed = true;
+            synchronized( this ) {
+                if( closed )
+                    return;
+                closed = true;
+                plan = null;
+            }
 
             if( refreshListener != null )
                 XXIDataSet.this.removeDataSetListener(refreshListener);
 
             XXIDataSet.this.removeMarkDataSetListener(markListener);
             XXIDataSet.this.needReCreateReader.removeListener(
-                    readerInvalidationListener);
-
-            JDBCDataReader<Map<String,Object>> reader = dataReader;
-            dataReader = null;
-            preparedSql = null;
-            aggregateSourceBuilder = null;
-
-            if( reader != null )
-                reader.close();
+                    planInvalidationListener);
         }
     }
 
