@@ -3,6 +3,9 @@ package ru.inversion.dataset;
 import org.junit.Test;
 import ru.inversion.db.dialect.SqlDialectFactory;
 
+import java.util.Arrays;
+import java.util.Collections;
+
 import static org.junit.Assert.*;
 
 public class SQLExpressionCompletedSqlTest {
@@ -17,6 +20,38 @@ public class SQLExpressionCompletedSqlTest {
         assertEquals(
                 "name =  'O''Brien'  and code = 42 and text = '?' /* :ignored ? */",
                 expression.getCompletedSQL(SqlDialectFactory.POSTGRES));
+    }
+
+    @Test
+    public void namedBindingsIgnoreCaseInBothSqlRenderers() {
+        SQLExpression expression = new SQLExpression("a = :ID and b = :id");
+        expression.setParameters(Collections.<String, Object>singletonMap("Id", 42));
+
+        assertTrue(expression.hasParameter("iD"));
+        assertEquals(42, expression.getParameter("ID"));
+        assertEquals("a = 42 and b = 42", expression.getCompletedSQL());
+        assertEquals("a = 42 and b = 42", expression.getCompletedSQL(SqlDialectFactory.POSTGRES));
+        assertEquals("a = 42 and b = 42", expression.getCompletedSQL(SqlDialectFactory.ORACLE));
+
+        expression.setParameter("id", null);
+        assertTrue(expression.hasParameter("ID"));
+        assertNull(expression.getParameterOrDefault("ID", 42));
+        assertEquals(42, expression.getParameterOrDefault("missing", 42));
+    }
+
+    @Test
+    public void indexedValuesKeepTheirOrderAndRemainSeparateFromNamedValues() {
+        SQLExpression expression = new SQLExpression();
+        assertTrue(expression.getParametersList().isEmpty());
+
+        expression.setParameter(4, "tail");
+        expression.setParameter("4", "named");
+        expression.setParameters(Arrays.asList("first", null));
+
+        assertEquals(Arrays.asList("first", null, "tail"), expression.getParametersList());
+        assertEquals("named", expression.getParameter("4"));
+        assertTrue(expression.hasParameter(1));
+        assertFalse(expression.hasParameter(2));
     }
 
     @Test

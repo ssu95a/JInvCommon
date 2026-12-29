@@ -497,19 +497,6 @@ public class StWork implements DBParametersWork {
 
     /** */
     @Override
-    public void getParametersMap( Map<String, Object> valueMap, boolean onlyDef ) {
-
-        if( namedParametersValue == null || valueMap == null )
-            return;
-
-        if( onlyDef )
-            namedParametersValue.forEach( (String t, Object u) -> { if( valueMap.containsKey(t) ) valueMap.put( t, u ); });
-        else
-            valueMap.putAll(namedParametersValue);
-    }
-
-    /** */
-    @Override
     public void getParametersList( List<Object> valueList ) {
 
         if( valueList == null || indexParametersValue.isEmpty() )

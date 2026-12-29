@@ -1,7 +1,6 @@
 package ru.inversion.dataset;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -203,54 +202,6 @@ public interface IParameters {
         }
 
     /**
-     * Получение {@code map} со значениями именованных параметров.
-     * <p>
-     * Возвращаются только именованные параметры установленные ранее.
-     * Нет ограничения на возврат копии {@code map} параметров или возвращении {@code map} только для чтения,
-     * либо просто ссылку на внутреннюю коллекцию, поведение метода зависит от реализации.
-     *
-     * Не является обязательным для реализации.
-     *
-     * @return  {@code Map <String,Object>} с именованными параметрами,
-     *           если нет установленных именованных параметров, то предполагается что возвращается пустая {@code map}, не null!
-     *
-     * @throws UnsupportedOperationException
-     *         если имплементирующий класс не реализует этот метод
-     *
-     * @see #getParametersList
-     */
-    default
-        Map <String,Object> getParametersMap( ) {
-            throw new UnsupportedOperationException( "getParametersMap( )" );
-        }
-
-    /**
-     * Получение {@code map} со значениями именованных параметров.
-     * <p>
-     * Возвращаются только именованные параметры установленные ранее.
-     * Необходимо заполнить {@code map} переданный из вне, если установлен признак {@code onlyDef == true}
-     * то заполняется только те параметры, наименование которых передано в ключе {@code valuMap}, в противном случае
-     * нужно вернуть все параметры.
-     *
-     * Не является обязательным для реализации.
-
-     * @param valueMap
-     *          {@code map} куда необходимо скопировать именованные параметры,
-     *          если передан {@code null}, то ничего не происходит
-     *
-     * @param onlyDef
-     *          {@code true } - необходимо установить значения только тех параметров, наименование которых содержатся в ключах valueMap.
-     *          {@code false} - необходимо скопировать все параметры
-     *
-     * @throws UnsupportedOperationException
-     *          если имплементирующий класс не реализует этот метод
-     */
-    default
-        void getParametersMap( Map <String,Object> valueMap, boolean onlyDef ) {
-            throw new UnsupportedOperationException( "getParametersMap.2( )" );
-        }
-
-    /**
      * Получение списка индексированных параметров.
      * <p>
      * Возвращаются только индексированные параметры установленные ранее.
@@ -264,8 +215,6 @@ public interface IParameters {
      *
      * @throws UnsupportedOperationException
      *          если имплементирующий класс не реализует этот метод
-     *
-     * @see #getParametersMap
      */
     default
         List<Object> getParametersList( ) {
@@ -285,8 +234,6 @@ public interface IParameters {
      *
      * @throws UnsupportedOperationException
      *         если имплементирующий класс не реализует этот метод
-     *
-     * @see #getParametersMap
      */
     default
         void getParametersList( List<Object> valueList ) {
