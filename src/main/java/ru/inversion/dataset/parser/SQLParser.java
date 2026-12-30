@@ -88,7 +88,7 @@ public class SQLParser implements Iterable<SQLItem> {
                     break;
                 case NUMBERED:
                     if (callbackParameters != null)
-                        parameters.add(callbackParameters.getParameter(parameter.getNumber() - 1));
+                        parameters.add(callbackParameters.getParameter(parameter.getNumberedIndex()));
                     break;
                 case LITERAL:
                     parameters.add(parameter.getValue());
@@ -127,7 +127,7 @@ public class SQLParser implements Iterable<SQLItem> {
                     break;
                 case NUMBERED:
                     if (callbackParameters != null) {
-                        final int index = parameter.getNumber() - 1;
+                        final int index = parameter.getNumberedIndex();
                         parameters.add((Function) value ->
                                 callbackParameters.getParameter(index));
                     }
@@ -161,9 +161,9 @@ public class SQLParser implements Iterable<SQLItem> {
                             values.getParameter(name));
                     break;
                 case NUMBERED:
-                    final int number = parameter.getNumber() - 1;
+                    final int numberedIndex = parameter.getNumberedIndex();
                     parameters.add((Function<IParameters, Object>) values ->
-                            values.getParameter(number));
+                            values.getParameter(numberedIndex));
                     break;
                 case LITERAL:
                     parameters.add(parameter.getValue());
@@ -199,7 +199,7 @@ public class SQLParser implements Iterable<SQLItem> {
                     result.append(callbackParameters == null
                             ? token.text(source)
                             : SqlValueFormatter.format(callbackParameters.getParameter(
-                                    numberedIndex(token.text(source)))));
+                                    Parameter.numberedIndex(token.text(source)))));
                     break;
                 default:
                     result.append(token.text(source));
@@ -254,7 +254,7 @@ public class SQLParser implements Iterable<SQLItem> {
                     break;
                 case NUMBERED_PARAMETER:
                     sql.append('?');
-                    parameters.add(Parameter.numbered(numberedIndex(text) + 1));
+                    parameters.add(Parameter.numbered(text));
                     break;
                 case STRING:
                     sql.append('?');
@@ -349,15 +349,5 @@ public class SQLParser implements Iterable<SQLItem> {
         }
 
         return result.append(sql, copiedUntil, sql.length()).toString();
-    }
-
-    private static int numberedIndex(String text) {
-        try {
-            return Integer.parseInt(text.substring(1)) - 1;
-        }
-        catch (NumberFormatException ex) {
-            throw new IllegalArgumentException(
-                    "Invalid numbered parameter: " + text, ex);
-        }
     }
 }

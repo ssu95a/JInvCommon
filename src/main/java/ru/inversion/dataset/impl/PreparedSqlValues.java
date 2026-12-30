@@ -45,7 +45,7 @@ public final class PreparedSqlValues {
                     break;
                 case NUMBERED:
                     requireParameters( parameters, "$" + parameter.getNumber());
-                    value = parameters.getParameter(parameter.getNumber() - 1);
+                    value = parameters.getParameter(parameter.getNumberedIndex());
                     break;
                 case LITERAL:
                     value = parameter.getValue();

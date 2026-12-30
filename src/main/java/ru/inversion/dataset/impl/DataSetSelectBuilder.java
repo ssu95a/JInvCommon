@@ -303,7 +303,7 @@ public class DataSetSelectBuilder {
                     value = resolveIndexed(
                             primary,
                             fallbacks,
-                            parameter.getNumber() - 1
+                            parameter.getNumberedIndex()
                     );
                     break;
 

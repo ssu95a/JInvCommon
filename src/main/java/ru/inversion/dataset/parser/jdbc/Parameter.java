@@ -79,6 +79,22 @@ public final class Parameter {
         return numbered(number, GLOBAL_SOURCE);
     }
 
+    /** Нумерованный параметр из распознанного SQL-токена {@code $n}. */
+    public static Parameter numbered(String text) {
+        return numbered(numberedIndex(text) + 1);
+    }
+
+    /** Индекс с нуля из распознанного SQL-токена {@code $n}. */
+    public static int numberedIndex(String text) {
+        try {
+            return Integer.parseInt(text.substring(1)) - 1;
+        }
+        catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(
+                    "Invalid numbered parameter: " + text, ex);
+        }
+    }
+
     /**
      * @deprecated source ownership is ignored by the current execution model.
      */
@@ -126,6 +142,11 @@ public final class Parameter {
     public int getNumber() {
         requireKind(Kind.NUMBERED);
         return number;
+    }
+
+    /** Индекс с нуля для чтения значения из набора параметров. */
+    public int getNumberedIndex() {
+        return getNumber() - 1;
     }
 
     /** Разобранная константа. Доступна только для LITERAL. */

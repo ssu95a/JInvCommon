@@ -162,8 +162,7 @@ public final class SqlParameterizer {
 
                 case NUMBERED_PARAMETER:
                     sql.append('?');
-                    parameters.add(Parameter.numbered(
-                            parseNumberedPosition(token.text(source))));
+                    parameters.add(Parameter.numbered(token.text(source)));
                     break;
 
                 case STRING:
@@ -234,17 +233,6 @@ public final class SqlParameterizer {
             this.start = start;
             this.end = end;
             this.sourceId = sourceId;
-        }
-    }
-
-    /** */
-    private static int parseNumberedPosition(String text) {
-
-        try {
-            return Checks.Numeric.positive( Integer.parseInt(text.substring(1)), "number" );
-        }
-        catch (NumberFormatException ex) {
-            throw new IllegalArgumentException( Tags.PRODUCT_LABEL + "Invalid numbered parameter: " + text, ex);
         }
     }
 

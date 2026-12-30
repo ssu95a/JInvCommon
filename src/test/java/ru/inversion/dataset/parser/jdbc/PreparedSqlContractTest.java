@@ -15,7 +15,7 @@ public class PreparedSqlContractTest {
     public void parameterFactoriesExposeOnlyKindSpecificData() {
         Parameter positional = Parameter.positional();
         Parameter named = Parameter.named("id");
-        Parameter numbered = Parameter.numbered(2);
+        Parameter numbered = Parameter.numbered("$2");
         Parameter literal = Parameter.literal(10);
 
         assertEquals(Parameter.Kind.POSITIONAL, positional.getKind());
@@ -25,6 +25,7 @@ public class PreparedSqlContractTest {
 
         assertEquals(Parameter.Kind.NUMBERED, numbered.getKind());
         assertEquals(2, numbered.getNumber());
+        assertEquals(1, numbered.getNumberedIndex());
 
         assertEquals(Parameter.Kind.LITERAL, literal.getKind());
         assertEquals(10, literal.getValue());

@@ -56,6 +56,14 @@ public class SqlSelectPrepareTest {
         assertEquals(15, p.getParameters().get(5).getValue());
     }
 
+    @Test public void oversizedNumberedParameterReportsTokenAndCause() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> pg("select $2147483648").prepare());
+
+        assertEquals("Invalid numbered parameter: $2147483648", error.getMessage());
+        assertTrue(error.getCause() instanceof NumberFormatException);
+    }
+
     @Test public void plainLatinCyrillicAndEmptyStringsAreParameterized() {
         PreparedSql p = pg("select id from t where a='Hello World' and b='Привет мир' and c=''").prepare();
         assertParameterKinds(p, Parameter.Kind.LITERAL, Parameter.Kind.LITERAL, Parameter.Kind.LITERAL);

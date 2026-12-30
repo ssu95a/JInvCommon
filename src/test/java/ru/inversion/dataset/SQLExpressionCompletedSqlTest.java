@@ -105,6 +105,17 @@ public class SQLExpressionCompletedSqlTest {
     }
 
     @Test
+    public void oversizedNumberedParameterReportsTokenAndCause() {
+        SQLExpression expression = new SQLExpression("id = $2147483648");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> expression.getCompletedSQL(SqlDialectFactory.POSTGRES));
+
+        assertEquals("Invalid numbered parameter: $2147483648", error.getMessage());
+        assertTrue(error.getCause() instanceof NumberFormatException);
+    }
+
+    @Test
     public void dialectCompletedSqlUsesJdbcRuntimeConversion() {
         SQLExpression expression = new SQLExpression(
                 "empty = :empty and chr = :chr and flag = :flag"

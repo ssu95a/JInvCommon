@@ -3,6 +3,7 @@ package ru.inversion.dataset;
 import ru.inversion.dataset.parser.SQLParser;
 import ru.inversion.dataset.parser.SqlScannerFactory;
 import ru.inversion.dataset.parser.SqlValueFormatter;
+import ru.inversion.dataset.parser.jdbc.Parameter;
 import ru.inversion.dataset.parser.lexer.SqlScanner;
 import ru.inversion.db.dialect.SqlDialect;
 import ru.inversion.utils.Jt2St;
@@ -127,8 +128,7 @@ public class SQLExpression implements ISQLExpression {
                     value = getParameter(token.text(strSQL).substring(1));
                     break;
                 case NUMBERED_PARAMETER:
-                    value = getParameter(Integer.parseInt(
-                            token.text(strSQL).substring(1)) - 1);
+                    value = getParameter(Parameter.numberedIndex(token.text(strSQL)));
                     break;
                 default:
                     continue;
