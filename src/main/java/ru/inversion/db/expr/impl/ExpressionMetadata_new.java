@@ -134,5 +134,26 @@ public class ExpressionMetadata_new {
                 throw new IllegalArgumentException( "parameterName", new SQLParameterNotFoundException(parameterName) );
         }
         
+        /** */
+        @Override
+        public void getParametersMap( Map<String, Object> valueMap, boolean onlyDef ) {
+
+            if( metaParameterNamedMap.isEmpty() || valueMap == null )
+                return;
+            
+            for( Map.Entry<String, ParameterMetadata> e : metaParameterNamedMap.entrySet() ) {
+                
+                String key = e.getKey();
+                
+                if( !onlyDef || valueMap.containsKey(key) ) {
+                    
+                    Object value = getParameter(e.getValue().getPosition());
+                    
+                    valueMap.put( key, value );
+                
+                }//end if
+                
+            }//end for
+        }
     }    
 }

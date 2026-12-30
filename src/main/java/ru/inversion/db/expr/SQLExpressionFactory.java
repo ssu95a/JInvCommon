@@ -101,6 +101,18 @@ import java.util.function.UnaryOperator;
                         throw new SQLException( Tags.PRODUCT_LABEL + "Error on execute DataCall", e );
                     }
                 }
+                /** */
+                @Override
+                public void getParametersMap( Map<String, Object> valueMap, boolean onlyDef ) {
+
+                    if( mapNamed.isEmpty() || valueMap == null )
+                        return;
+
+                    if( onlyDef )
+                        mapNamed.forEach( (String t, Object u) -> { if( valueMap.containsKey(t) ) valueMap.put( t, u ); });
+                    else
+                        valueMap.putAll(mapNamed);
+                }
             };
         }
         catch ( Throwable th ) {
@@ -184,6 +196,29 @@ import java.util.function.UnaryOperator;
     }
 
     /*
+    private void
+    executeParametersWork( ExpressionMetadata em, Connection c, Map<String,Object> mapParameters, List<Object> listParameters ) throws Exception {
+
+        try( final DBParametersWork work = em.prepareForExecute( c ) ) {
+
+            if( mapParameters != null )
+                mapParameters.forEach( work::setParameter );
+
+            if( listParameters != null ) {
+                for( int i = 0; i < listParameters.size(); i++ )
+                    work.setParameter( i, listParameters.get(i) );
+            }
+
+            work.execute(c);
+
+            if( mapParameters != null )
+                work.getParametersMap( mapParameters, false );
+
+            if( listParameters != null )
+                work.getParametersList( listParameters );
+        }
+    }
+
     public DBParametersWork prepareForExecute( Class annotClass, String procedureName )  throws SQLExpressionException {
         return get( annotClass, procedureName ).prepareForExecute( );
     }
