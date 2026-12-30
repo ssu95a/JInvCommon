@@ -1,15 +1,18 @@
 package ru.inversion.dataset;
 
 import ru.inversion.dataset.parser.SQLParser;
-import ru.inversion.db.dialect.SqlDialect;
-import ru.inversion.utils.Jt2St;
-import ru.inversion.utils.S;
-import ru.inversion.utils.U;
 import ru.inversion.dataset.parser.SqlScannerFactory;
 import ru.inversion.dataset.parser.SqlValueFormatter;
 import ru.inversion.dataset.parser.lexer.SqlScanner;
+import ru.inversion.db.dialect.SqlDialect;
+import ru.inversion.utils.Jt2St;
+import ru.inversion.utils.ParametersValues;
+import ru.inversion.utils.S;
+import ru.inversion.utils.U;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 /**
  *
@@ -18,8 +21,13 @@ import java.util.*;
 public class SQLExpression implements ISQLExpression {
 
 	private String strSQL;
-	private Map<Integer,Object> parameterIndexMap;
-	private Map<String, Object>	parameterNamedMap;
+	private ParametersValues parameterValues;
+
+    private ParametersValues parametersForWrite() {
+        if (parameterValues == null)
+            parameterValues = new ParametersValues();
+        return parameterValues;
+    }
 
 	public SQLExpression( ) {
 	}
@@ -45,15 +53,13 @@ public class SQLExpression implements ISQLExpression {
     /** */
 	@Override
 	public Object getParameter( int index ) {
-		return parameterIndexMap == null ? null : parameterIndexMap.get(index);
+		return parameterValues == null ? null : parameterValues.getParameter(index);
 	}
 
     /** */
     @Override
 	public void setParameter( int index, Object value ) {
-		if( parameterIndexMap == null )
-			parameterIndexMap = new TreeMap<>();
-		parameterIndexMap.put( index, value );
+		parametersForWrite().setParameter(index, value);
 	}
 
     /** */
@@ -62,27 +68,21 @@ public class SQLExpression implements ISQLExpression {
         if( parameters == null || parameters.isEmpty() )
             return;
 
-        if( parameterIndexMap == null )
-			parameterIndexMap = new TreeMap<>();
-
-        U.forEachWithIndex( parameters, ( v, i) -> parameterIndexMap.put(i, v) );
+        ParametersValues values = parametersForWrite();
+        U.forEachWithIndex(parameters, (value, index) -> values.setParameter(index, value));
 	}
 
     /** */
 	@Override
 	public Object getParameter( String parameterName ) {
-		return parameterNamedMap == null ? null : parameterNamedMap.get(parameterName);
+		return parameterValues == null || parameterName == null
+                ? null : parameterValues.getParameter(parameterName);
 	}
 
 	/** */
     @Override
-	public void setParameter( String parameterName, Object value ) {
-
-        if( parameterNamedMap == null ) {
-			parameterNamedMap = new HashMap<>();
-		}
-
-		parameterNamedMap.put( parameterName, value );
+    public void setParameter( String parameterName, Object value ) {
+        parametersForWrite().setParameter(parameterName, value);
 	}
 
 	/** */
@@ -91,11 +91,7 @@ public class SQLExpression implements ISQLExpression {
         if( parameters == null || parameters.isEmpty() )
             return;
 
-		if( parameterNamedMap == null ) {
-			parameterNamedMap = new HashMap<>();
-		}
-
-		parameterNamedMap.putAll(parameters);
+		parameters.forEach(parametersForWrite()::setParameter);
 	}
 
     /** */
@@ -151,22 +147,26 @@ public class SQLExpression implements ISQLExpression {
     /** */
     @Override
     public boolean hasParameter( String parameterName ) {
-        return parameterNamedMap != null && parameterNamedMap.containsKey(parameterName );
+        return parameterValues != null && parameterName != null && parameterValues.hasParameter(parameterName);
     }
 
     /** */
     @Override
     public boolean hasParameter( int parameterIndex  ) {
-        return parameterIndexMap != null && parameterIndexMap.containsKey(parameterIndex);
+        return parameterValues != null && parameterValues.hasParameter(parameterIndex);
     }
 
     /** */
     @Override
     public void getParametersList( List<Object> valueList ) {
 
-        if( valueList != null && parameterIndexMap != null ) {
-            parameterIndexMap.forEach((Integer t, Object u) -> { valueList.add(u); });
-        }
+        if (valueList == null || parameterValues == null)
+            return;
+
+        parameterValues.forEach((key, value) -> {
+            if (key instanceof Integer)
+                valueList.add(value);
+        });
     }
 
     /** */
@@ -182,19 +182,21 @@ public class SQLExpression implements ISQLExpression {
 
     @Override
     public void getParametersMap(Map<String, Object> valueMap, boolean onlyDef) {
-
-        if( parameterNamedMap == null || valueMap == null )
+        if (valueMap == null || parameterValues == null)
             return;
 
-        if( onlyDef )
-            parameterNamedMap.forEach( (String t, Object u) -> { if( valueMap.containsKey(t) ) valueMap.put( t, u ); });
-        else
-            valueMap.putAll(parameterNamedMap);
-    }
-
-    @Override
-    public Map<String, Object> getParametersMap() {
-        return parameterNamedMap;
+        if (onlyDef) {
+            // Обновление значения может переставить ключ в LinkedHashMap с порядком доступа.
+            for (String name : valueMap.keySet().toArray(new String[0])) {
+                if (hasParameter(name))
+                    valueMap.put(name, getParameter(name));
+            }
+        } else {
+            parameterValues.forEach((key, value) -> {
+                if (key instanceof String)
+                    valueMap.put((String) key, value);
+            });
+        }
     }
 
 }

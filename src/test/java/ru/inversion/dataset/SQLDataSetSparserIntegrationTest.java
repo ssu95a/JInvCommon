@@ -238,10 +238,10 @@ public class SQLDataSetSparserIntegrationTest {
     @Test
     public void sameNamedParameterInTwoFiltersHasLocalValuesUnlessDatasetDefinesIt() throws Exception {
         SQLDataSet<Object[]> ds = new SQLDataSet<>(null, Object[].class);
-        SQLExpression first = new SQLExpression("kind = :cat");
+        SQLExpression first = new SQLExpression("kind = :CAT");
         SQLExpression second = new SQLExpression("group_id = :cat");
         first.setParameter("cat", 10);
-        second.setParameter("cat", null);
+        second.setParameter("CAT", null);
         ds.setFilter(first, true, true);
         ds.setFilter(second, false, true);
 
@@ -256,7 +256,7 @@ public class SQLDataSetSparserIntegrationTest {
         assertTrue(overridden, overridden.contains("kind = 30"));
         assertTrue(overridden, overridden.contains("group_id = 30"));
 
-        ds.setParameter("cat", null);
+        ds.setParameter("Cat", null);
         assertTrue(ds.hasParameter("cat"));
         String explicitNull = ds.renderCompletedWherePredicate(SqlDialectFactory.POSTGRES);
         assertTrue(explicitNull, explicitNull.contains("kind =  NULL "));
